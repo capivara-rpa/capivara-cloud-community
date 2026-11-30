@@ -9,6 +9,7 @@ const estado = {
   execucoes: [],
   execucoesAgendadas: [],
   agendamentos: [],
+  congelamentos: [],
   visaoAgenda: "lista",
   calendarioAgenda: { ano: new Date().getFullYear(), mes: new Date().getMonth() + 1 },
   workflowAtual: null,
@@ -1259,19 +1260,78 @@ function renderizarTabelaAgendamentos() {
     .join("");
 }
 
+const DIAS_CONGELAMENTO = ["", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
+
+function atualizarCamposCongelamento() {
+  const tipo = document.getElementById("cong-tipo").value;
+  document.getElementById("campo-cong-dia").classList.toggle("oculto", tipo !== "semanal");
+  document.getElementById("campo-cong-data").classList.toggle("oculto", tipo !== "data");
+  document.getElementById("cong-dia-semana").required = tipo === "semanal";
+  document.getElementById("cong-data").required = tipo === "data";
+}
+
+function novoCongelamento() {
+  const formulario = document.getElementById("form-congelamento");
+  formulario.reset();
+  document.getElementById("cong-tipo").value = "semanal";
+  document.getElementById("cong-dia-semana").value = "6";
+  document.getElementById("cong-hora-inicio").value = "23:00";
+  document.getElementById("cong-hora-fim").value = "06:00";
+  document.getElementById("cong-ativo").checked = true;
+  atualizarCamposCongelamento();
+  formulario.classList.remove("oculto");
+  document.getElementById("cong-nome").focus();
+}
+
+function descricaoCongelamento(item) {
+  const quando =
+    item.tipo === "data"
+      ? formatarData(`${item.data}T00:00:00`)
+      : DIAS_CONGELAMENTO[Number(item.dia_semana)] || "Semanal";
+  const virada = item.hora_fim <= item.hora_inicio ? " · vira o dia" : "";
+  return `${quando}, ${item.hora_inicio}–${item.hora_fim}${virada}`;
+}
+
+function renderizarCongelamentos() {
+  const corpo = document.getElementById("corpo-congelamentos");
+  if (!estado.congelamentos.length) {
+    corpo.innerHTML = '<tr><td colspan="4" class="vazio">Nenhuma janela de congelamento cadastrada.</td></tr>';
+    return;
+  }
+  corpo.innerHTML = estado.congelamentos
+    .map((item) => {
+      const id = escapar(item.id);
+      return `
+        <tr>
+          <td><strong>${escapar(item.nome)}</strong><br><small>${escapar(item.tipo)}</small></td>
+          <td>${escapar(descricaoCongelamento(item))}</td>
+          <td><span class="tag ${item.ativo ? "ativo" : "pausado"}">${item.ativo ? "ativa" : "pausada"}</span></td>
+          <td class="acoes-tabela">
+            <button type="button" class="link" data-congelamento-acao="${item.ativo ? "pausar" : "ativar"}" data-id="${id}">${item.ativo ? "Pausar" : "Ativar"}</button>
+            <button type="button" class="link" data-congelamento-acao="remover" data-id="${id}">Remover</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
 function renderizarAgendamentos() {
   preencherWorkflowsAgendamento();
   renderizarTabelaAgendamentos();
+  renderizarCongelamentos();
   aplicarVisaoAgenda();
 }
 
 async function carregarAgendamentos() {
   try {
-    const [agendamentos, execucoes] = await Promise.all([
+    const [agendamentos, congelamentos, execucoes] = await Promise.all([
       api("/api/agendamentos"),
+      api("/api/congelamentos"),
       api("/api/execucoes?limite=200"),
     ]);
     estado.agendamentos = agendamentos || [];
+    estado.congelamentos = congelamentos || [];
     estado.execucoesAgendadas = (execucoes || []).filter((item) => item.gatilho === "agendado");
     renderizarAgendamentos();
   } catch (erro) {
@@ -1349,12 +1409,70 @@ async function acionarAgendamento(id, acao) {
   }
 }
 
+async function salvarCongelamento(evento) {
+  evento.preventDefault();
+  const tipo = document.getElementById("cong-tipo").value;
+  const data = document.getElementById("cong-data").value;
+  if (tipo === "data" && !data) {
+    toast("Informe a data da janela.", "erro");
+    return;
+  }
+  const inicio = document.getElementById("cong-hora-inicio").value;
+  const fim = document.getElementById("cong-hora-fim").value;
+  if (!inicio || !fim) {
+    toast("Informe o início e o fim da janela.", "erro");
+    return;
+  }
+  try {
+    await api("/api/congelamentos", {
+      method: "POST",
+      body: JSON.stringify({
+        nome: document.getElementById("cong-nome").value.trim(),
+        tipo,
+        data: tipo === "data" ? data : null,
+        dia_semana: tipo === "semanal" ? Number(document.getElementById("cong-dia-semana").value) : null,
+        hora_inicio: inicio,
+        hora_fim: fim,
+        ativo: document.getElementById("cong-ativo").checked,
+      }),
+    });
+    document.getElementById("form-congelamento").classList.add("oculto");
+    await carregarAgendamentos();
+    toast("Janela de congelamento salva.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function acionarCongelamento(id, acao) {
+  const item = estado.congelamentos.find((congelamento) => congelamento.id === id);
+  if (!item) return;
+  if (acao === "remover" && !window.confirm(`Remover a janela "${item.nome}"?`)) {
+    return;
+  }
+  try {
+    if (acao === "remover") {
+      await api(`/api/congelamentos/${id}`, { method: "DELETE" });
+      toast("Janela removida.");
+    } else {
+      await api(`/api/congelamentos/${id}/ativo`, {
+        method: "POST",
+        body: JSON.stringify({ ativo: acao === "ativar" }),
+      });
+      toast(acao === "ativar" ? "Janela ativada." : "Janela pausada.");
+    }
+    await carregarAgendamentos();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
 async function verificarAgendamentosAgora() {
   try {
     const resultado = await api("/api/agendamentos/verificar", { method: "POST" });
     await carregarAgendamentos();
     toast(
-      `${resultado.executados} executado(s), ${resultado.erros} erro(s) — ${resultado.verificados} verificado(s).`,
+      `${resultado.executados} executado(s), ${resultado.erros} erro(s), ${resultado.congelados || 0} congelado(s) — ${resultado.verificados} verificado(s).`,
     );
   } catch (erro) {
     toast(erro.message, "erro");
@@ -1398,6 +1516,7 @@ function aplicarPermissoesUI() {
     "btn-excluir": "workflows.gerir",
     "btn-novo-agendamento": "agendamentos.gerir",
     "btn-verificar-agendamentos": "agendamentos.gerir",
+    "btn-novo-congelamento": "agendamentos.gerir",
   };
   Object.entries(botoes).forEach(([id, permissao]) => {
     const botao = document.getElementById(id);
@@ -1722,6 +1841,12 @@ function configurarEventos() {
   document.getElementById("agenda-cancelar").addEventListener("click", () => {
     document.getElementById("form-agendamento").classList.add("oculto");
   });
+  document.getElementById("btn-novo-congelamento").addEventListener("click", novoCongelamento);
+  document.getElementById("cong-tipo").addEventListener("change", atualizarCamposCongelamento);
+  document.getElementById("cong-cancelar").addEventListener("click", () => {
+    document.getElementById("form-congelamento").classList.add("oculto");
+  });
+  document.getElementById("form-congelamento").addEventListener("submit", salvarCongelamento);
   document.getElementById("btn-agenda-lista").addEventListener("click", () => mudarVisaoAgenda("lista"));
   document.getElementById("btn-agenda-calendario").addEventListener("click", () => mudarVisaoAgenda("calendario"));
   document.getElementById("cal-agenda-prev").addEventListener("click", () => mudarMesAgenda(-1));
@@ -1798,6 +1923,8 @@ function configurarEventos() {
     if (remover) removerCredencial(remover.dataset.removerCred);
     const agenda = evento.target.closest("[data-agenda-acao]");
     if (agenda) acionarAgendamento(agenda.dataset.id, agenda.dataset.agendaAcao);
+    const congelamento = evento.target.closest("[data-congelamento-acao]");
+    if (congelamento) acionarCongelamento(congelamento.dataset.id, congelamento.dataset.congelamentoAcao);
     const acaoUsuario = evento.target.closest("[data-acao-usuario]");
     if (acaoUsuario) acionarUsuario(acaoUsuario.dataset.idUsuario, acaoUsuario.dataset.acaoUsuario);
     const papelPermissoes = evento.target.closest("[data-permissoes-papel]");

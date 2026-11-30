@@ -46,6 +46,20 @@ class AgendamentoAtualizacao(BaseModel):
     ativo: bool | None = None
 
 
+class CongelamentoEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=120)
+    tipo: Literal["data", "semanal"] = "semanal"
+    data: str | None = Field(default=None, max_length=10)
+    dia_semana: int | None = Field(default=None, ge=1, le=7)
+    hora_inicio: str = Field(default="23:00", max_length=5)
+    hora_fim: str = Field(default="06:00", max_length=5)
+    ativo: bool = True
+
+
+class CongelamentoAtivo(BaseModel):
+    ativo: bool
+
+
 class LoginEntrada(BaseModel):
     email: str = Field(min_length=1, max_length=160)
     senha: str = Field(min_length=1, max_length=200)

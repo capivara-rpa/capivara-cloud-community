@@ -87,6 +87,18 @@ CREATE TABLE IF NOT EXISTS agendamentos (
     FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS congelamentos (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    data TEXT,
+    dia_semana INTEGER,
+    hora_inicio TEXT NOT NULL,
+    hora_fim TEXT NOT NULL,
+    ativo INTEGER NOT NULL DEFAULT 1,
+    criado_em TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS empresas (
     id TEXT PRIMARY KEY,
     nome TEXT NOT NULL UNIQUE,
@@ -158,6 +170,7 @@ CREATE TABLE IF NOT EXISTS auditoria (
 CREATE INDEX IF NOT EXISTS idx_execucoes_inicio ON execucoes(inicio DESC);
 CREATE INDEX IF NOT EXISTS idx_passos_execucao ON passos(execucao_id, id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_proxima ON agendamentos(ativo, proxima_execucao);
+CREATE INDEX IF NOT EXISTS idx_congelamentos_ativo ON congelamentos(ativo);
 CREATE INDEX IF NOT EXISTS idx_sessoes_token ON sessoes(token_hash);
 CREATE INDEX IF NOT EXISTS idx_auditoria_criado ON auditoria(criado_em DESC);
 """
@@ -686,6 +699,104 @@ def registrar_resultado_agendamento(
         )
 
 
+def pular_agendamento(
+    id_agendamento: str,
+    proxima_anterior: str,
+    proxima_seguinte: str,
+) -> bool:
+    """Reagenda sem marcar execução (usado em janelas de congelamento)."""
+    with conectar() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE agendamentos
+               SET proxima_execucao = ?, atualizado_em = ?
+             WHERE id = ? AND proxima_execucao = ? AND ativo = 1
+            """,
+            (proxima_seguinte, agora(), id_agendamento, proxima_anterior),
+        )
+    return cursor.rowcount > 0
+
+
+def _congelamento_da_linha(linha: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": linha["id"],
+        "nome": linha["nome"],
+        "tipo": linha["tipo"],
+        "data": linha["data"],
+        "dia_semana": linha["dia_semana"],
+        "hora_inicio": linha["hora_inicio"],
+        "hora_fim": linha["hora_fim"],
+        "ativo": bool(linha["ativo"]),
+        "criado_em": linha["criado_em"],
+    }
+
+
+def criar_congelamento(
+    nome: str,
+    tipo: str,
+    hora_inicio: str,
+    hora_fim: str,
+    data: str | None = None,
+    dia_semana: int | None = None,
+    ativo: bool = True,
+) -> dict[str, Any]:
+    id_congelamento = novo_id()
+    with conectar() as conn:
+        conn.execute(
+            """
+            INSERT INTO congelamentos
+                (id, nome, tipo, data, dia_semana, hora_inicio, hora_fim, ativo, criado_em)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                id_congelamento,
+                nome,
+                tipo,
+                data,
+                dia_semana,
+                hora_inicio,
+                hora_fim,
+                int(ativo),
+                agora(),
+            ),
+        )
+    return obter_congelamento(id_congelamento)
+
+
+def listar_congelamentos(apenas_ativos: bool = False) -> list[dict[str, Any]]:
+    filtro = " WHERE ativo = 1" if apenas_ativos else ""
+    with conectar() as conn:
+        linhas = conn.execute(
+            f"SELECT * FROM congelamentos{filtro} ORDER BY criado_em DESC"
+        ).fetchall()
+    return [_congelamento_da_linha(linha) for linha in linhas]
+
+
+def obter_congelamento(id_congelamento: str) -> dict[str, Any] | None:
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT * FROM congelamentos WHERE id = ?", (id_congelamento,)
+        ).fetchone()
+    return _congelamento_da_linha(linha) if linha else None
+
+
+def atualizar_congelamento_ativo(id_congelamento: str, ativo: bool) -> dict[str, Any] | None:
+    with conectar() as conn:
+        conn.execute(
+            "UPDATE congelamentos SET ativo = ? WHERE id = ?",
+            (int(ativo), id_congelamento),
+        )
+    return obter_congelamento(id_congelamento)
+
+
+def apagar_congelamento(id_congelamento: str) -> bool:
+    with conectar() as conn:
+        cursor = conn.execute(
+            "DELETE FROM congelamentos WHERE id = ?", (id_congelamento,)
+        )
+    return cursor.rowcount > 0
+
+
 def estatisticas() -> dict[str, Any]:
     with conectar() as conn:
         workflows = conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0]
@@ -701,6 +812,10 @@ def estatisticas() -> dict[str, Any]:
         agendamentos_ativos = conn.execute(
             "SELECT COUNT(*) FROM agendamentos WHERE ativo = 1"
         ).fetchone()[0]
+        congelamentos = conn.execute("SELECT COUNT(*) FROM congelamentos").fetchone()[0]
+        congelamentos_ativos = conn.execute(
+            "SELECT COUNT(*) FROM congelamentos WHERE ativo = 1"
+        ).fetchone()[0]
         ultimas = conn.execute(
             "SELECT * FROM execucoes ORDER BY inicio DESC LIMIT 6"
         ).fetchall()
@@ -712,6 +827,8 @@ def estatisticas() -> dict[str, Any]:
         "credenciais": credenciais,
         "agendamentos": agendamentos,
         "agendamentos_ativos": agendamentos_ativos,
+        "congelamentos": congelamentos,
+        "congelamentos_ativos": congelamentos_ativos,
         "taxa_sucesso": round((concluidas / execucoes) * 100, 1) if execucoes else 0.0,
         "ultimas": [_execucao_da_linha(linha) for linha in ultimas],
     }

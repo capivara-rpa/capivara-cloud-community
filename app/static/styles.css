@@ -1694,6 +1694,30 @@ a:hover {
   margin-left: auto;
 }
 
+.congelamento-topo {
+  align-items: center;
+  background: var(--card);
+  border: 1px solid var(--card-borda);
+  border-radius: var(--raio);
+  box-shadow: var(--sombra-suave);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  margin: 18px 0 12px;
+  padding: 14px 16px;
+}
+
+.congelamento-topo h3 {
+  font-family: var(--fonte-titulo);
+  font-size: 14px;
+  margin-bottom: 3px;
+}
+
+.congelamento-topo .dica {
+  margin-left: 0;
+}
+
 .segmentado {
   border: 1px solid var(--borda);
   border-radius: 9px;

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/drawflow.min.css">
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
 </head>
 <body>
   <div class="app">
@@ -277,6 +277,69 @@
           <div class="calendario-legenda" id="cal-agenda-legenda"></div>
           <div class="calendario-grade" id="cal-agenda-grade"></div>
         </div>
+
+        <div class="congelamento-topo">
+          <div>
+            <h3>Congelamento produtivo</h3>
+            <p class="dica">Pausa apenas disparos automáticos. Execuções manuais continuam liberadas.</p>
+          </div>
+          <button type="button" class="botao-secundario" id="btn-novo-congelamento">+ Janela de congelamento</button>
+        </div>
+
+        <form id="form-congelamento" class="form-agendamento oculto">
+          <div class="campo">
+            <label for="cong-nome">Nome</label>
+            <input id="cong-nome" required maxlength="120" placeholder="Fechamento mensal" autocomplete="off">
+          </div>
+          <div class="campo">
+            <label for="cong-tipo">Recorrência</label>
+            <select id="cong-tipo">
+              <option value="semanal">Toda semana</option>
+              <option value="data">Data específica</option>
+            </select>
+          </div>
+          <div class="campo" id="campo-cong-dia">
+            <label for="cong-dia-semana">Dia da semana</label>
+            <select id="cong-dia-semana">
+              <option value="1">Segunda</option>
+              <option value="2">Terça</option>
+              <option value="3">Quarta</option>
+              <option value="4">Quinta</option>
+              <option value="5">Sexta</option>
+              <option value="6" selected>Sábado</option>
+              <option value="7">Domingo</option>
+            </select>
+          </div>
+          <div class="campo oculto" id="campo-cong-data">
+            <label for="cong-data">Data</label>
+            <input type="date" id="cong-data">
+          </div>
+          <div class="campo">
+            <label for="cong-hora-inicio">Início</label>
+            <input type="time" id="cong-hora-inicio" value="23:00" required>
+          </div>
+          <div class="campo">
+            <label for="cong-hora-fim">Fim</label>
+            <input type="time" id="cong-hora-fim" value="06:00" required>
+          </div>
+          <div class="campo campo-check">
+            <input type="checkbox" id="cong-ativo" checked>
+            <label for="cong-ativo">Ativa</label>
+          </div>
+          <div class="campo campo-botao">
+            <button type="submit" class="botao-primario">Salvar janela</button>
+            <button type="button" class="botao-secundario" id="cong-cancelar">Cancelar</button>
+          </div>
+        </form>
+
+        <div class="tabela-envolucro">
+          <table class="tabela">
+            <thead>
+              <tr><th>Janela</th><th>Quando</th><th>Status</th><th>Ações</th></tr>
+            </thead>
+            <tbody id="corpo-congelamentos"></tbody>
+          </table>
+        </div>
       </section>
 
       <section id="view-conexoes" class="view oculto">
@@ -468,6 +531,6 @@
   <div id="toast" class="toast oculto" role="status"></div>
 
   <script src="/static/vendor/drawflow.min.js"></script>
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

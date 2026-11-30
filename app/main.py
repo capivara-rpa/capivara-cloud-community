@@ -27,6 +27,8 @@ from .exemplos import grafo_novo
 from .schemas import (
     AgendamentoAtualizacao,
     AgendamentoEntrada,
+    CongelamentoAtivo,
+    CongelamentoEntrada,
     CredencialEntrada,
     EmpresaEntrada,
     ExecucaoEntrada,
@@ -66,6 +68,7 @@ app = FastAPI(
         {"name": "Execuções", "description": "Histórico e trace por passo."},
         {"name": "Credenciais", "description": "Segredos cifrados em repouso."},
         {"name": "Agendamentos", "description": "Execuções recorrentes de fluxos."},
+        {"name": "Congelamentos", "description": "Janelas que pausam disparos automáticos."},
         {"name": "Acessos", "description": "Login, usuários, papéis e auditoria."},
     ],
 )
@@ -602,6 +605,71 @@ def apagar_credencial(id_credencial: str) -> dict[str, Any]:
     if not db.apagar_credencial(id_credencial):
         raise HTTPException(status_code=404, detail="Credencial não encontrada.")
     return {"removido": True, "id": id_credencial}
+
+
+@app.get(
+    "/api/congelamentos",
+    tags=["Congelamentos"],
+    summary="Lista janelas de congelamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.ver"))],
+)
+def listar_congelamentos() -> list[dict[str, Any]]:
+    return db.listar_congelamentos()
+
+
+@app.post(
+    "/api/congelamentos",
+    tags=["Congelamentos"],
+    summary="Cria janela de congelamento",
+    status_code=201,
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
+)
+def criar_congelamento(entrada: CongelamentoEntrada) -> dict[str, Any]:
+    try:
+        return agendador.criar_congelamento(**entrada.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/congelamentos/{id_congelamento}",
+    tags=["Congelamentos"],
+    summary="Detalha janela de congelamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.ver"))],
+)
+def obter_congelamento(id_congelamento: str) -> dict[str, Any]:
+    item = db.obter_congelamento(id_congelamento)
+    if not item:
+        raise HTTPException(status_code=404, detail="Janela não encontrada.")
+    return item
+
+
+@app.delete(
+    "/api/congelamentos/{id_congelamento}",
+    tags=["Congelamentos"],
+    summary="Remove janela de congelamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
+)
+def apagar_congelamento(id_congelamento: str) -> dict[str, Any]:
+    if not agendador.apagar_congelamento(id_congelamento):
+        raise HTTPException(status_code=404, detail="Janela não encontrada.")
+    return {"removido": True, "id": id_congelamento}
+
+
+@app.post(
+    "/api/congelamentos/{id_congelamento}/ativo",
+    tags=["Congelamentos"],
+    summary="Ativa ou pausa janela de congelamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
+)
+def definir_congelamento_ativo(
+    id_congelamento: str,
+    entrada: CongelamentoAtivo,
+) -> dict[str, Any]:
+    item = agendador.definir_congelamento_ativo(id_congelamento, entrada.ativo)
+    if not item:
+        raise HTTPException(status_code=404, detail="Janela não encontrada.")
+    return item
 
 
 def _expressao_e_proxima(tipo: str, expressao: str) -> tuple[str, str]:

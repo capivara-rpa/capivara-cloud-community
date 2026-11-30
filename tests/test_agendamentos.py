@@ -185,3 +185,122 @@ def test_conectar_fecha_conexao(monkeypatch: pytest.MonkeyPatch) -> None:
     for conexao in conexoes:
         with pytest.raises(sqlite3.ProgrammingError):
             conexao.execute("SELECT 1")
+
+
+def test_crud_congelamento_pela_api(cliente) -> None:
+    resposta = cliente.post(
+        "/api/congelamentos",
+        json={
+            "nome": "Fechamento",
+            "tipo": "semanal",
+            "dia_semana": 6,
+            "hora_inicio": "23:00",
+            "hora_fim": "6:05",
+            "ativo": True,
+        },
+    )
+    assert resposta.status_code == 201
+    criado = resposta.json()
+    assert criado["hora_fim"] == "06:05"
+    assert criado["ativo"] is True
+    assert any(item["id"] == criado["id"] for item in cliente.get("/api/congelamentos").json())
+
+    pausado = cliente.post(
+        f"/api/congelamentos/{criado['id']}/ativo", json={"ativo": False}
+    )
+    assert pausado.status_code == 200
+    assert pausado.json()["ativo"] is False
+
+    assert cliente.get(f"/api/congelamentos/{criado['id']}").status_code == 200
+    assert cliente.delete(f"/api/congelamentos/{criado['id']}").status_code == 200
+    assert cliente.get(f"/api/congelamentos/{criado['id']}").status_code == 404
+
+    invalido = cliente.post(
+        "/api/congelamentos",
+        json={
+            "nome": "Inválido",
+            "tipo": "semanal",
+            "dia_semana": 1,
+            "hora_inicio": "25:00",
+            "hora_fim": "06:00",
+        },
+    )
+    assert invalido.status_code == 400
+
+
+def test_proxima_execucao_pula_congelamento(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agendador, "FUSO_LOCAL", ZoneInfo("UTC"))
+    agendador.criar_congelamento(
+        nome="Madrugada de segunda",
+        tipo="semanal",
+        dia_semana=1,
+        hora_inicio="23:00",
+        hora_fim="06:00",
+    )
+
+    agora = datetime(2026, 11, 23, 23, 30, tzinfo=UTC)
+    assert agendador.congelamento_ativo(agora)["nome"] == "Madrugada de segunda"
+    assert agendador.proxima_execucao("intervalo", "15m", agora=agora) == (
+        "2026-11-24T06:15:00+00:00"
+    )
+
+    fora = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
+    assert agendador.congelamento_ativo(fora) is None
+    assert agendador.proxima_execucao("intervalo", "15m", agora=fora) == (
+        "2026-11-24T12:15:00+00:00"
+    )
+
+
+def test_verificar_agendamento_congelado_nao_executa(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agendador, "FUSO_LOCAL", ZoneInfo("UTC"))
+    hoje = datetime.now(UTC).date().isoformat()
+    agendador.criar_congelamento(
+        nome="Dia inteiro",
+        tipo="data",
+        data=hoje,
+        hora_inicio="00:00",
+        hora_fim="23:59",
+    )
+    fluxo = _fluxo_teste()
+    agendamento = db.criar_agendamento(
+        "Congelado", fluxo["id"], "intervalo", "15m", PASSADO
+    )
+
+    def executar(_item: dict) -> dict:
+        raise AssertionError("não deveria executar durante o congelamento")
+
+    monkeypatch.setattr(agendador, "executar_agendamento", executar)
+    resultado = agendador.verificar_agendamentos()
+
+    assert resultado["congelados"] == 1
+    assert resultado["executados"] == 0
+    atualizado = db.obter_agendamento(agendamento["id"])
+    assert atualizado["proxima_execucao"] != PASSADO
+    assert atualizado["execucoes"] == 0
+
+
+def test_criar_congelamento_reagenda_agendamento_existente(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agendador, "FUSO_LOCAL", ZoneInfo("UTC"))
+    fluxo = _fluxo_teste()
+    agendamento = db.criar_agendamento(
+        "Dentro da janela",
+        fluxo["id"],
+        "intervalo",
+        "15m",
+        "2027-01-04T23:30:00+00:00",
+    )
+
+    agendador.criar_congelamento(
+        nome="Janela futura",
+        tipo="semanal",
+        dia_semana=1,
+        hora_inicio="23:00",
+        hora_fim="06:00",
+    )
+
+    atualizado = db.obter_agendamento(agendamento["id"])
+    assert atualizado["proxima_execucao"] == "2027-01-05T06:15:00+00:00"

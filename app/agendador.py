@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -147,30 +147,210 @@ def _proxima_cron(
     raise ValueError("Nenhuma data futura encontrada para este cron.")
 
 
+CONGELAMENTO_DATA = "data"
+CONGELAMENTO_SEMANAL = "semanal"
+CONGELAMENTO_TIPOS = (CONGELAMENTO_DATA, CONGELAMENTO_SEMANAL)
+
+
+def _hhmm(valor: str | None, campo: str) -> str:
+    texto = str(valor or "").strip()
+    if not re.fullmatch(r"\d{1,2}:\d{2}", texto):
+        raise ValueError(f"{campo} deve estar no formato HH:MM.")
+    hora, minuto = (int(parte) for parte in texto.split(":"))
+    if not (0 <= hora < 24 and 0 <= minuto < 60):
+        raise ValueError(f"{campo} inválido.")
+    return f"{hora:02d}:{minuto:02d}"
+
+
+def _local(quando: datetime) -> datetime:
+    if quando.tzinfo is None:
+        return quando.replace(tzinfo=FUSO_LOCAL)
+    return quando.astimezone(FUSO_LOCAL)
+
+
+def _janela_do_congelamento(
+    item: dict[str, Any], dia: date
+) -> tuple[datetime, datetime] | None:
+    if item["tipo"] == CONGELAMENTO_DATA:
+        if str(item.get("data") or "") != dia.isoformat():
+            return None
+    elif item["tipo"] == CONGELAMENTO_SEMANAL:
+        if int(item.get("dia_semana") or 0) != dia.isoweekday():
+            return None
+    else:
+        return None
+
+    inicio = datetime.combine(dia, _hora_diaria(item["hora_inicio"]), tzinfo=FUSO_LOCAL)
+    fim = datetime.combine(dia, _hora_diaria(item["hora_fim"]), tzinfo=FUSO_LOCAL)
+    if fim <= inicio:
+        fim += timedelta(days=1)
+    return inicio, fim
+
+
+def _janelas_ativas(quando: datetime) -> list[tuple[dict[str, Any], datetime, datetime]]:
+    local = _local(quando)
+    janelas = []
+    for item in db.listar_congelamentos(apenas_ativos=True):
+        for dia in (local.date(), local.date() - timedelta(days=1)):
+            janela = _janela_do_congelamento(item, dia)
+            if janela and janela[0] <= local < janela[1]:
+                janelas.append((item, janela[0], janela[1]))
+                break
+    return janelas
+
+
+def congelamento_ativo(quando: datetime | None = None) -> dict[str, Any] | None:
+    """Janela de congelamento que cobre ``quando`` (ou agora)."""
+    janelas = _janelas_ativas(quando or datetime.now(UTC))
+    if not janelas:
+        return None
+    item, inicio, fim = max(janelas, key=lambda janela: janela[2])
+    ativo = dict(item)
+    ativo["inicio"] = inicio.isoformat(timespec="minutes")
+    ativo["fim"] = fim.isoformat(timespec="minutes")
+    return ativo
+
+
+def _fim_do_congelamento(quando: datetime) -> datetime | None:
+    janelas = _janelas_ativas(quando)
+    return max((janela[2] for janela in janelas), default=None)
+
+
+def _proximo_candidato(tipo: str, expressao: str, momento: datetime) -> datetime:
+    if tipo == "intervalo":
+        return momento + timedelta(seconds=_intervalo_segundos(expressao))
+    local = momento.astimezone(FUSO_LOCAL)
+    if tipo == "diario":
+        alvo = datetime.combine(local.date(), _hora_diaria(expressao), tzinfo=FUSO_LOCAL)
+        proximo = alvo if alvo > local else alvo + timedelta(days=1)
+    elif tipo == "cron":
+        proximo = _proxima_cron(local, _campos_cron(expressao))
+    else:
+        raise ValueError("Tipo de agendamento inválido.")
+    return proximo.astimezone(UTC)
+
+
 def proxima_execucao(
     tipo: str,
     expressao: str,
     *,
     agora: datetime | None = None,
 ) -> str:
-    """Calcula a próxima execução e devolve em ISO UTC."""
+    """Calcula a próxima execução (ISO UTC), pulando congelamentos."""
     momento = agora or datetime.now(UTC)
     if momento.tzinfo is None:
         momento = momento.replace(tzinfo=UTC)
-    if tipo == "intervalo":
-        proximo = momento + timedelta(seconds=_intervalo_segundos(expressao))
-    else:
-        local = momento.astimezone(FUSO_LOCAL)
-        if tipo == "diario":
-            alvo = datetime.combine(
-                local.date(), _hora_diaria(expressao), tzinfo=FUSO_LOCAL
+    momento = _proximo_candidato(tipo, expressao, momento)
+    for _ in range(60 * 24 * 366):
+        fim = _fim_do_congelamento(momento)
+        if fim is None:
+            return momento.isoformat(timespec="seconds")
+        momento = _proximo_candidato(tipo, expressao, fim)
+    raise ValueError("Não foi possível calcular a próxima execução fora do congelamento.")
+
+
+def _reagendar_agendamentos_congelados() -> int:
+    reagendados = 0
+    agora_dt = datetime.now(UTC)
+    for agendamento in db.listar_agendamentos():
+        if not agendamento.get("ativo") or not agendamento.get("proxima_execucao"):
+            continue
+        original = agendamento["proxima_execucao"]
+        try:
+            proxima = datetime.fromisoformat(original)
+            if proxima.tzinfo is None:
+                proxima = proxima.replace(tzinfo=UTC)
+            fim = _fim_do_congelamento(proxima)
+            if fim is None:
+                continue
+            seguinte = proxima_execucao(
+                agendamento["tipo"],
+                agendamento["expressao"],
+                agora=max(fim, agora_dt),
             )
-            proximo = alvo if alvo > local else alvo + timedelta(days=1)
-        elif tipo == "cron":
-            proximo = _proxima_cron(local, _campos_cron(expressao))
-        else:
-            raise ValueError("Tipo de agendamento inválido.")
-    return proximo.astimezone(UTC).isoformat(timespec="seconds")
+            if db.pular_agendamento(agendamento["id"], original, seguinte):
+                reagendados += 1
+        except (ValueError, TypeError):
+            logger.warning(
+                "[congelamento] não foi possível reagendar %s", agendamento["id"]
+            )
+    return reagendados
+
+
+def validar_congelamento(
+    *,
+    nome: str,
+    tipo: str,
+    hora_inicio: str,
+    hora_fim: str,
+    data: str | None = None,
+    dia_semana: int | None = None,
+) -> dict[str, Any]:
+    nome_limpo = str(nome or "").strip()
+    if not nome_limpo:
+        raise ValueError("Informe um nome para a janela.")
+    if len(nome_limpo) > 120:
+        raise ValueError("O nome da janela deve ter até 120 caracteres.")
+    if tipo not in CONGELAMENTO_TIPOS:
+        raise ValueError("Tipo de congelamento inválido.")
+    if tipo == CONGELAMENTO_DATA:
+        try:
+            dia = date.fromisoformat(str(data or ""))
+        except ValueError as exc:
+            raise ValueError("Informe uma data válida (AAAA-MM-DD).") from exc
+        return {
+            "nome": nome_limpo,
+            "tipo": tipo,
+            "data": dia.isoformat(),
+            "dia_semana": None,
+            "hora_inicio": _hhmm(hora_inicio, "Hora de início"),
+            "hora_fim": _hhmm(hora_fim, "Hora de fim"),
+        }
+    if not isinstance(dia_semana, int) or not 1 <= dia_semana <= 7:
+        raise ValueError("Escolha um dia da semana entre 1 (seg) e 7 (dom).")
+    return {
+        "nome": nome_limpo,
+        "tipo": tipo,
+        "data": None,
+        "dia_semana": dia_semana,
+        "hora_inicio": _hhmm(hora_inicio, "Hora de início"),
+        "hora_fim": _hhmm(hora_fim, "Hora de fim"),
+    }
+
+
+def criar_congelamento(
+    *,
+    nome: str,
+    tipo: str,
+    hora_inicio: str,
+    hora_fim: str,
+    data: str | None = None,
+    dia_semana: int | None = None,
+    ativo: bool = True,
+) -> dict[str, Any]:
+    dados = validar_congelamento(
+        nome=nome,
+        tipo=tipo,
+        hora_inicio=hora_inicio,
+        hora_fim=hora_fim,
+        data=data,
+        dia_semana=dia_semana,
+    )
+    item = db.criar_congelamento(**dados, ativo=ativo)
+    if ativo:
+        _reagendar_agendamentos_congelados()
+    return item
+
+
+def definir_congelamento_ativo(id_congelamento: str, ativo: bool) -> dict[str, Any] | None:
+    item = db.atualizar_congelamento_ativo(id_congelamento, ativo)
+    if item and ativo:
+        _reagendar_agendamentos_congelados()
+    return item
+
+
+def apagar_congelamento(id_congelamento: str) -> bool:
+    return db.apagar_congelamento(id_congelamento)
 
 
 def executar_agendamento(agendamento: dict[str, Any]) -> dict[str, Any]:
@@ -186,9 +366,31 @@ def executar_agendamento(agendamento: dict[str, Any]) -> dict[str, Any]:
 
 def verificar_agendamentos() -> dict[str, int]:
     """Dispara agendamentos vencidos, protegendo contra dupla execução."""
-    contadores = {"verificados": 0, "executados": 0, "erros": 0}
-    devidos = db.listar_agendamentos_devidos(db.agora())
+    contadores = {"verificados": 0, "executados": 0, "erros": 0, "congelados": 0}
+    agora_texto = db.agora()
+    agora_dt = datetime.now(UTC)
+    fim_congelamento = _fim_do_congelamento(agora_dt)
+    devidos = db.listar_agendamentos_devidos(agora_texto)
     for agendamento in devidos:
+        if fim_congelamento is not None:
+            try:
+                seguinte = proxima_execucao(
+                    agendamento["tipo"],
+                    agendamento["expressao"],
+                    agora=max(fim_congelamento, agora_dt),
+                )
+            except ValueError as exc:
+                db.registrar_resultado_agendamento(
+                    agendamento["id"], sucesso=False, erro=str(exc)
+                )
+                contadores["erros"] += 1
+                continue
+            if db.pular_agendamento(
+                agendamento["id"], agendamento["proxima_execucao"], seguinte
+            ):
+                contadores["congelados"] += 1
+            continue
+
         try:
             proximo = proxima_execucao(agendamento["tipo"], agendamento["expressao"])
         except ValueError as exc:
