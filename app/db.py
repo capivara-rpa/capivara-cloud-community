@@ -5,11 +5,20 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .config import BANCO
-from .security import cifrar, decifrar, mascarar
+from .acesso import PAPEL_ADMIN, PERMISSOES, PERMISSOES_PADRAO
+from .config import ADMIN_EMAIL, ADMIN_SENHA, BANCO, SESSAO_HORAS
+from .security import (
+    cifrar,
+    conferir_senha,
+    decifrar,
+    gerar_token,
+    hash_senha,
+    hash_token,
+    mascarar,
+)
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS workflows (
@@ -78,9 +87,79 @@ CREATE TABLE IF NOT EXISTS agendamentos (
     FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS empresas (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL UNIQUE,
+    criado_em TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usuarios (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    senha_hash TEXT NOT NULL,
+    admin INTEGER NOT NULL DEFAULT 0,
+    ativo INTEGER NOT NULL DEFAULT 1,
+    empresa_id TEXT,
+    criado_em TEXT NOT NULL,
+    atualizado_em TEXT NOT NULL,
+    FOREIGN KEY (empresa_id) REFERENCES empresas(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS papeis (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    descricao TEXT NOT NULL DEFAULT '',
+    criado_em TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS permissoes (
+    chave TEXT PRIMARY KEY,
+    descricao TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS papel_permissoes (
+    papel_id TEXT NOT NULL,
+    permissao TEXT NOT NULL,
+    PRIMARY KEY (papel_id, permissao),
+    FOREIGN KEY (papel_id) REFERENCES papeis(id) ON DELETE CASCADE,
+    FOREIGN KEY (permissao) REFERENCES permissoes(chave) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS usuario_papeis (
+    usuario_id TEXT NOT NULL,
+    papel_id TEXT NOT NULL,
+    PRIMARY KEY (usuario_id, papel_id),
+    FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
+    FOREIGN KEY (papel_id) REFERENCES papeis(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS sessoes (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    usuario_id TEXT NOT NULL,
+    criado_em TEXT NOT NULL,
+    expira_em TEXT NOT NULL,
+    ultimo_acesso TEXT NOT NULL,
+    ativo INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS auditoria (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    acao TEXT NOT NULL,
+    ator TEXT NOT NULL,
+    alvo TEXT NOT NULL DEFAULT '',
+    detalhe TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    criado_em TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_execucoes_inicio ON execucoes(inicio DESC);
 CREATE INDEX IF NOT EXISTS idx_passos_execucao ON passos(execucao_id, id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_proxima ON agendamentos(ativo, proxima_execucao);
+CREATE INDEX IF NOT EXISTS idx_sessoes_token ON sessoes(token_hash);
+CREATE INDEX IF NOT EXISTS idx_auditoria_criado ON auditoria(criado_em DESC);
 """
 
 
@@ -113,6 +192,7 @@ def iniciar_banco() -> None:
     with conectar() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(ESQUEMA)
+    garantir_acessos_padrao()
     garantir_exemplos()
 
 
@@ -651,3 +731,403 @@ def garantir_exemplos() -> None:
             grafo=exemplo["grafo"],
             ativo=True,
         )
+
+
+def garantir_acessos_padrao() -> None:
+    momento = agora()
+    with conectar() as conn:
+        for chave, descricao in PERMISSOES.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO permissoes (chave, descricao) VALUES (?, ?)",
+                (chave, descricao),
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO papeis (id, nome, descricao, criado_em) VALUES (?, ?, ?, ?)",
+            (PAPEL_ADMIN, PAPEL_ADMIN, "Acesso total", momento),
+        )
+        for permissao in PERMISSOES_PADRAO:
+            conn.execute(
+                "INSERT OR IGNORE INTO papel_permissoes (papel_id, permissao) VALUES (?, ?)",
+                (PAPEL_ADMIN, permissao),
+            )
+        admin = conn.execute(
+            "SELECT id FROM usuarios WHERE email = ? COLLATE NOCASE", (ADMIN_EMAIL,)
+        ).fetchone()
+        if not admin:
+            admin_id = novo_id()
+            conn.execute(
+                """
+                INSERT INTO usuarios
+                    (id, nome, email, senha_hash, admin, ativo, criado_em, atualizado_em)
+                VALUES (?, ?, ?, ?, 1, 1, ?, ?)
+                """,
+                (
+                    admin_id,
+                    "Administrador",
+                    ADMIN_EMAIL,
+                    hash_senha(ADMIN_SENHA),
+                    momento,
+                    momento,
+                ),
+            )
+        else:
+            admin_id = admin["id"]
+        conn.execute(
+            "INSERT OR IGNORE INTO usuario_papeis (usuario_id, papel_id) VALUES (?, ?)",
+            (admin_id, PAPEL_ADMIN),
+        )
+
+
+def _permissoes_do_usuario(conn: sqlite3.Connection, usuario_id: str) -> list[str]:
+    linhas = conn.execute(
+        """
+        SELECT DISTINCT pp.permissao
+          FROM usuario_papeis up
+          JOIN papel_permissoes pp ON pp.papel_id = up.papel_id
+         WHERE up.usuario_id = ?
+         ORDER BY pp.permissao
+        """,
+        (usuario_id,),
+    ).fetchall()
+    return [linha["permissao"] for linha in linhas]
+
+
+def _papeis_do_usuario(conn: sqlite3.Connection, usuario_id: str) -> list[str]:
+    linhas = conn.execute(
+        """
+        SELECT p.nome
+          FROM usuario_papeis up
+          JOIN papeis p ON p.id = up.papel_id
+         WHERE up.usuario_id = ?
+         ORDER BY p.nome
+        """,
+        (usuario_id,),
+    ).fetchall()
+    return [linha["nome"] for linha in linhas]
+
+
+def _usuario_da_linha(
+    linha: sqlite3.Row, permissoes: list[str], papeis: list[str]
+) -> dict[str, Any]:
+    admin = bool(linha["admin"])
+    return {
+        "id": linha["id"],
+        "nome": linha["nome"],
+        "email": linha["email"],
+        "admin": admin,
+        "ativo": bool(linha["ativo"]),
+        "empresa_id": linha["empresa_id"],
+        "papeis": papeis,
+        "permissoes": PERMISSOES_PADRAO if admin else permissoes,
+        "criado_em": linha["criado_em"],
+        "atualizado_em": linha["atualizado_em"],
+    }
+
+
+def obter_usuario(usuario_id: str) -> dict[str, Any] | None:
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT * FROM usuarios WHERE id = ?", (usuario_id,)
+        ).fetchone()
+        if not linha:
+            return None
+        permissoes = _permissoes_do_usuario(conn, usuario_id)
+        papeis = _papeis_do_usuario(conn, usuario_id)
+    return _usuario_da_linha(linha, permissoes, papeis)
+
+
+def listar_usuarios() -> list[dict[str, Any]]:
+    with conectar() as conn:
+        linhas = conn.execute(
+            "SELECT * FROM usuarios ORDER BY nome COLLATE NOCASE"
+        ).fetchall()
+        saida = [
+            _usuario_da_linha(
+                linha,
+                _permissoes_do_usuario(conn, linha["id"]),
+                _papeis_do_usuario(conn, linha["id"]),
+            )
+            for linha in linhas
+        ]
+    return saida
+
+
+def autenticar(email: str, senha: str) -> dict[str, Any] | None:
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT * FROM usuarios WHERE email = ? COLLATE NOCASE", (email,)
+        ).fetchone()
+        if not linha or not linha["ativo"]:
+            return None
+        if not conferir_senha(senha, linha["senha_hash"]):
+            return None
+        permissoes = _permissoes_do_usuario(conn, linha["id"])
+        papeis = _papeis_do_usuario(conn, linha["id"])
+    return _usuario_da_linha(linha, permissoes, papeis)
+
+
+def criar_sessao(usuario_id: str, horas: int = SESSAO_HORAS) -> str:
+    token = gerar_token()
+    momento = agora()
+    expira = (datetime.now(UTC) + timedelta(hours=horas)).isoformat(timespec="seconds")
+    with conectar() as conn:
+        conn.execute(
+            """
+            INSERT INTO sessoes
+                (id, token_hash, usuario_id, criado_em, expira_em, ultimo_acesso, ativo)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                novo_id(),
+                hash_token(token),
+                usuario_id,
+                momento,
+                expira,
+                momento,
+            ),
+        )
+    return token
+
+
+def validar_sessao(token: str) -> dict[str, Any] | None:
+    with conectar() as conn:
+        linha = conn.execute(
+            """
+            SELECT u.*, s.expira_em
+              FROM sessoes s
+              JOIN usuarios u ON u.id = s.usuario_id
+             WHERE s.token_hash = ? AND s.ativo = 1 AND u.ativo = 1 AND s.expira_em > ?
+            """,
+            (hash_token(token), agora()),
+        ).fetchone()
+        if not linha:
+            return None
+        conn.execute(
+            "UPDATE sessoes SET ultimo_acesso = ? WHERE token_hash = ?",
+            (agora(), hash_token(token)),
+        )
+        permissoes = _permissoes_do_usuario(conn, linha["id"])
+        papeis = _papeis_do_usuario(conn, linha["id"])
+    usuario = _usuario_da_linha(linha, permissoes, papeis)
+    usuario["autenticado"] = True
+    usuario["auth"] = True
+    return usuario
+
+
+def apagar_sessao(token: str) -> None:
+    with conectar() as conn:
+        conn.execute(
+            "UPDATE sessoes SET ativo = 0 WHERE token_hash = ?", (hash_token(token),)
+        )
+
+
+def criar_usuario(
+    nome: str,
+    email: str,
+    senha: str,
+    *,
+    admin: bool = False,
+    empresa_id: str | None = None,
+    papeis: list[str] | None = None,
+) -> dict[str, Any]:
+    usuario_id = novo_id()
+    momento = agora()
+    with conectar() as conn:
+        conn.execute(
+            """
+            INSERT INTO usuarios
+                (id, nome, email, senha_hash, admin, ativo, empresa_id, criado_em, atualizado_em)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+            """,
+            (
+                usuario_id,
+                nome,
+                email,
+                hash_senha(senha),
+                int(admin),
+                empresa_id,
+                momento,
+                momento,
+            ),
+        )
+        for papel_id in papeis or []:
+            conn.execute(
+                "INSERT OR IGNORE INTO usuario_papeis (usuario_id, papel_id) VALUES (?, ?)",
+                (usuario_id, papel_id),
+            )
+        if admin:
+            conn.execute(
+                "INSERT OR IGNORE INTO usuario_papeis (usuario_id, papel_id) VALUES (?, ?)",
+                (usuario_id, PAPEL_ADMIN),
+            )
+    return obter_usuario(usuario_id)
+
+
+def atualizar_usuario(
+    usuario_id: str,
+    *,
+    ativo: bool | None = None,
+    admin: bool | None = None,
+    senha: str | None = None,
+) -> dict[str, Any] | None:
+    with conectar() as conn:
+        atual = conn.execute(
+            "SELECT * FROM usuarios WHERE id = ?", (usuario_id,)
+        ).fetchone()
+        if not atual:
+            return None
+        conn.execute(
+            """
+            UPDATE usuarios
+               SET ativo = ?, admin = ?, senha_hash = ?, atualizado_em = ?
+             WHERE id = ?
+            """,
+            (
+                int(ativo if ativo is not None else atual["ativo"]),
+                int(admin if admin is not None else atual["admin"]),
+                hash_senha(senha) if senha else atual["senha_hash"],
+                agora(),
+                usuario_id,
+            ),
+        )
+    return obter_usuario(usuario_id)
+
+
+def atribuir_papel(usuario_id: str, papel_id: str) -> bool:
+    with conectar() as conn:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO usuario_papeis (usuario_id, papel_id) VALUES (?, ?)",
+            (usuario_id, papel_id),
+        )
+    return cursor.rowcount > 0
+
+
+def remover_papel(usuario_id: str, papel_id: str) -> bool:
+    with conectar() as conn:
+        cursor = conn.execute(
+            "DELETE FROM usuario_papeis WHERE usuario_id = ? AND papel_id = ?",
+            (usuario_id, papel_id),
+        )
+    return cursor.rowcount > 0
+
+
+def listar_permissoes() -> list[dict[str, str]]:
+    with conectar() as conn:
+        linhas = conn.execute(
+            "SELECT chave, descricao FROM permissoes ORDER BY chave"
+        ).fetchall()
+    return [{"chave": linha["chave"], "descricao": linha["descricao"]} for linha in linhas]
+
+
+def listar_papeis() -> list[dict[str, Any]]:
+    with conectar() as conn:
+        linhas = conn.execute("SELECT * FROM papeis ORDER BY nome COLLATE NOCASE").fetchall()
+        saida = []
+        for linha in linhas:
+            permissoes = conn.execute(
+                "SELECT permissao FROM papel_permissoes WHERE papel_id = ? ORDER BY permissao",
+                (linha["id"],),
+            ).fetchall()
+            saida.append(
+                {
+                    "id": linha["id"],
+                    "nome": linha["nome"],
+                    "descricao": linha["descricao"],
+                    "permissoes": [item["permissao"] for item in permissoes],
+                    "criado_em": linha["criado_em"],
+                }
+            )
+    return saida
+
+
+def criar_papel(
+    nome: str,
+    descricao: str = "",
+    permissoes: list[str] | None = None,
+) -> dict[str, Any]:
+    papel_id = novo_id()
+    with conectar() as conn:
+        conn.execute(
+            "INSERT INTO papeis (id, nome, descricao, criado_em) VALUES (?, ?, ?, ?)",
+            (papel_id, nome, descricao, agora()),
+        )
+        for permissao in permissoes or []:
+            conn.execute(
+                "INSERT OR IGNORE INTO papel_permissoes (papel_id, permissao) VALUES (?, ?)",
+                (papel_id, permissao),
+            )
+    return next(papel for papel in listar_papeis() if papel["id"] == papel_id)
+
+
+def definir_permissoes_papel(papel_id: str, permissoes: list[str]) -> dict[str, Any] | None:
+    atual = next((papel for papel in listar_papeis() if papel["id"] == papel_id), None)
+    if not atual:
+        return None
+    with conectar() as conn:
+        conn.execute("DELETE FROM papel_permissoes WHERE papel_id = ?", (papel_id,))
+        for permissao in permissoes:
+            conn.execute(
+                "INSERT OR IGNORE INTO papel_permissoes (papel_id, permissao) VALUES (?, ?)",
+                (papel_id, permissao),
+            )
+    return next(papel for papel in listar_papeis() if papel["id"] == papel_id)
+
+
+def listar_empresas() -> list[dict[str, Any]]:
+    with conectar() as conn:
+        linhas = conn.execute("SELECT * FROM empresas ORDER BY nome COLLATE NOCASE").fetchall()
+    return [
+        {
+            "id": linha["id"],
+            "nome": linha["nome"],
+            "criado_em": linha["criado_em"],
+        }
+        for linha in linhas
+    ]
+
+
+def criar_empresa(nome: str) -> dict[str, Any]:
+    empresa_id = novo_id()
+    with conectar() as conn:
+        conn.execute(
+            "INSERT INTO empresas (id, nome, criado_em) VALUES (?, ?, ?)",
+            (empresa_id, nome, agora()),
+        )
+    return next(empresa for empresa in listar_empresas() if empresa["id"] == empresa_id)
+
+
+def registrar_auditoria(
+    acao: str,
+    ator: str,
+    *,
+    alvo: str = "",
+    detalhe: str = "",
+    ip: str = "",
+) -> None:
+    with conectar() as conn:
+        conn.execute(
+            """
+            INSERT INTO auditoria (acao, ator, alvo, detalhe, ip, criado_em)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (acao, ator, alvo, detalhe, ip, agora()),
+        )
+
+
+def listar_auditoria(limite: int = 100) -> list[dict[str, Any]]:
+    with conectar() as conn:
+        linhas = conn.execute(
+            "SELECT * FROM auditoria ORDER BY id DESC LIMIT ?", (limite,)
+        ).fetchall()
+    return [
+        {
+            "id": linha["id"],
+            "acao": linha["acao"],
+            "ator": linha["ator"],
+            "alvo": linha["alvo"],
+            "detalhe": linha["detalhe"],
+            "ip": linha["ip"],
+            "criado_em": linha["criado_em"],
+        }
+        for linha in linhas
+    ]

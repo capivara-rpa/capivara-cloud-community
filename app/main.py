@@ -4,13 +4,23 @@ import sqlite3
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agendador, db
-from .config import DESCRICAO, HOST, NOME, PASTA_ESTATICOS, PORTA, VERSAO
+from . import acesso, agendador, db
+from .acesso import PERMISSOES
+from .config import (
+    COOKIE_SESSAO,
+    DESCRICAO,
+    HOST,
+    NOME,
+    PASTA_ESTATICOS,
+    PORTA,
+    SESSAO_HORAS,
+    VERSAO,
+)
 from .connectors import CATALOGO, CONJUNTOS_ORDEM
 from .engine import ErroWorkflow, executar_workflow
 from .exemplos import grafo_novo
@@ -18,7 +28,14 @@ from .schemas import (
     AgendamentoAtualizacao,
     AgendamentoEntrada,
     CredencialEntrada,
+    EmpresaEntrada,
     ExecucaoEntrada,
+    LoginEntrada,
+    PapelEntrada,
+    PapelPermissoes,
+    PapelUsuario,
+    UsuarioAcao,
+    UsuarioEntrada,
     WorkflowAtualizacao,
     WorkflowEntrada,
 )
@@ -49,6 +66,7 @@ app = FastAPI(
         {"name": "Execuções", "description": "Histórico e trace por passo."},
         {"name": "Credenciais", "description": "Segredos cifrados em repouso."},
         {"name": "Agendamentos", "description": "Execuções recorrentes de fluxos."},
+        {"name": "Acessos", "description": "Login, usuários, papéis e auditoria."},
     ],
 )
 
@@ -62,6 +80,37 @@ app.add_middleware(
 
 app.mount("/static", StaticFiles(directory=PASTA_ESTATICOS), name="static")
 
+DEP_USUARIOS = Depends(acesso.exigir("usuarios.gerir"))
+DEP_AUDITORIA = Depends(acesso.exigir("auditoria.ver"))
+
+
+def _validar_permissoes(permissoes: list[str]) -> list[str]:
+    invalidas = [permissao for permissao in permissoes if permissao not in PERMISSOES]
+    if invalidas:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Permissões desconhecidas: {', '.join(invalidas)}.",
+        )
+    return permissoes
+
+
+def _auditar(
+    request: Request,
+    acao: str,
+    *,
+    alvo: str = "",
+    detalhe: str = "",
+    ator: str | None = None,
+) -> None:
+    autor, ip = acesso.contexto(request)
+    db.registrar_auditoria(
+        acao,
+        ator or autor,
+        alvo=alvo,
+        detalhe=detalhe,
+        ip=ip,
+    )
+
 
 @app.get("/", include_in_schema=False)
 def raiz() -> FileResponse:
@@ -71,6 +120,55 @@ def raiz() -> FileResponse:
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon() -> RedirectResponse:
     return RedirectResponse("/static/img/logo-capivara.svg")
+
+
+@app.post("/api/auth/login", tags=["Acessos"], summary="Entrar no Capivara Cloud")
+def login(entrada: LoginEntrada, request: Request) -> JSONResponse:
+    usuario = db.autenticar(entrada.email, entrada.senha)
+    if not usuario:
+        _auditar(
+            request,
+            "login_falhou",
+            ator=entrada.email,
+            alvo=entrada.email,
+            detalhe="Credenciais inválidas ou usuário inativo.",
+        )
+        raise HTTPException(status_code=401, detail="E-mail ou senha inválidos.")
+    token = db.criar_sessao(usuario["id"])
+    _auditar(
+        request,
+        "login",
+        ator=usuario["email"],
+        alvo=usuario["email"],
+        detalhe="Login realizado.",
+    )
+    resposta = JSONResponse(content={"usuario": usuario, "token": token})
+    resposta.set_cookie(
+        COOKIE_SESSAO,
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        max_age=SESSAO_HORAS * 3600,
+        path="/",
+    )
+    return resposta
+
+
+@app.post("/api/auth/logout", tags=["Acessos"], summary="Sair do Capivara Cloud")
+def logout(request: Request) -> Response:
+    token = acesso.token_do_pedido(request)
+    if token:
+        db.apagar_sessao(token)
+        _auditar(request, "logout", detalhe="Sessão encerrada.")
+    resposta = Response(status_code=204)
+    resposta.delete_cookie(COOKIE_SESSAO, path="/")
+    return resposta
+
+
+@app.get("/api/auth/me", tags=["Acessos"], summary="Usuário autenticado")
+def eu(request: Request) -> dict[str, Any]:
+    return acesso.identidade(request)
 
 
 @app.get("/api/health", tags=["Sistema"], summary="Saúde da aplicação")
@@ -94,7 +192,209 @@ def configuracao() -> dict[str, Any]:
         "redoc": "/redoc",
         "openapi": "/openapi.json",
         "conectores": len(CATALOGO),
+        "auth": acesso.AUTH_ATIVO,
     }
+
+
+@app.get("/api/usuarios", tags=["Acessos"], summary="Lista usuários")
+def listar_usuarios(
+    _: dict[str, Any] = DEP_USUARIOS,
+) -> list[dict[str, Any]]:
+    return db.listar_usuarios()
+
+
+@app.post("/api/usuarios", tags=["Acessos"], summary="Cria usuário", status_code=201)
+def criar_usuario(
+    entrada: UsuarioEntrada,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    papeis_validos = {papel["id"] for papel in db.listar_papeis()}
+    invalidos = [papel for papel in entrada.papeis if papel not in papeis_validos]
+    if invalidos:
+        raise HTTPException(
+            status_code=400, detail=f"Papéis desconhecidos: {', '.join(invalidos)}."
+        )
+    try:
+        criado = db.criar_usuario(
+            entrada.nome,
+            entrada.email,
+            entrada.senha,
+            admin=entrada.admin,
+            empresa_id=entrada.empresa_id,
+            papeis=entrada.papeis,
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=409, detail="Já existe um usuário com esse e-mail."
+        ) from exc
+    _auditar(request, "usuario_criado", alvo=entrada.email, ator=usuario["email"])
+    return criado
+
+
+@app.post(
+    "/api/usuarios/{id_usuario}/acao",
+    tags=["Acessos"],
+    summary="Ativa, desativa ou reseta usuário",
+)
+def acionar_usuario(
+    id_usuario: str,
+    entrada: UsuarioAcao,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    atualizado = db.atualizar_usuario(
+        id_usuario,
+        ativo=entrada.ativo,
+        admin=entrada.admin,
+        senha=entrada.senha,
+    )
+    if not atualizado:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    detalhe = entrada.model_dump(exclude_none=True)
+    if "senha" in detalhe:
+        detalhe["senha"] = "••••••••"
+    _auditar(
+        request,
+        "usuario_atualizado",
+        alvo=atualizado["email"],
+        ator=usuario["email"],
+        detalhe=str(detalhe),
+    )
+    return atualizado
+
+
+@app.post("/api/usuarios/{id_usuario}/papeis", tags=["Acessos"], summary="Atribui papel ao usuário")
+def atribuir_papel_usuario(
+    id_usuario: str,
+    entrada: PapelUsuario,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    if not db.obter_usuario(id_usuario):
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    papel = next(
+        (item for item in db.listar_papeis() if item["id"] == entrada.papel_id), None
+    )
+    if not papel:
+        raise HTTPException(status_code=404, detail="Papel não encontrado.")
+    db.atribuir_papel(id_usuario, entrada.papel_id)
+    _auditar(
+        request,
+        "papel_atribuido",
+        alvo=f"{id_usuario}:{papel['nome']}",
+        ator=usuario["email"],
+    )
+    return db.obter_usuario(id_usuario)
+
+
+@app.delete(
+    "/api/usuarios/{id_usuario}/papeis/{id_papel}",
+    tags=["Acessos"],
+    summary="Remove papel do usuário",
+)
+def remover_papel_usuario(
+    id_usuario: str,
+    id_papel: str,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    if not db.remover_papel(id_usuario, id_papel):
+        raise HTTPException(status_code=404, detail="Vínculo não encontrado.")
+    _auditar(
+        request,
+        "papel_removido",
+        alvo=f"{id_usuario}:{id_papel}",
+        ator=usuario["email"],
+    )
+    return {"removido": True, "id_usuario": id_usuario, "id_papel": id_papel}
+
+
+@app.get("/api/papeis", tags=["Acessos"], summary="Lista papéis")
+def listar_papeis(
+    _: dict[str, Any] = DEP_USUARIOS,
+) -> list[dict[str, Any]]:
+    return db.listar_papeis()
+
+
+@app.post("/api/papeis", tags=["Acessos"], summary="Cria papel", status_code=201)
+def criar_papel(
+    entrada: PapelEntrada,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    try:
+        criado = db.criar_papel(
+            entrada.nome,
+            entrada.descricao,
+            _validar_permissoes(entrada.permissoes),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Já existe um papel com esse nome.") from exc
+    _auditar(request, "papel_criado", alvo=entrada.nome, ator=usuario["email"])
+    return criado
+
+
+@app.post(
+    "/api/papeis/{id_papel}/permissoes",
+    tags=["Acessos"],
+    summary="Define permissões do papel",
+)
+def definir_permissoes_papel(
+    id_papel: str,
+    entrada: PapelPermissoes,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    atualizado = db.definir_permissoes_papel(
+        id_papel, _validar_permissoes(entrada.permissoes)
+    )
+    if not atualizado:
+        raise HTTPException(status_code=404, detail="Papel não encontrado.")
+    _auditar(
+        request,
+        "permissoes_papel_alteradas",
+        alvo=atualizado["nome"],
+        ator=usuario["email"],
+        detalhe=", ".join(entrada.permissoes),
+    )
+    return atualizado
+
+
+@app.get("/api/permissoes", tags=["Acessos"], summary="Lista permissões disponíveis")
+def listar_permissoes(
+    _: dict[str, Any] = DEP_USUARIOS,
+) -> list[dict[str, str]]:
+    return db.listar_permissoes()
+
+
+@app.get("/api/empresas", tags=["Acessos"], summary="Lista empresas")
+def listar_empresas(
+    _: dict[str, Any] = DEP_USUARIOS,
+) -> list[dict[str, Any]]:
+    return db.listar_empresas()
+
+
+@app.post("/api/empresas", tags=["Acessos"], summary="Cria empresa", status_code=201)
+def criar_empresa(
+    entrada: EmpresaEntrada,
+    request: Request,
+    usuario: dict[str, Any] = DEP_USUARIOS,
+) -> dict[str, Any]:
+    try:
+        criada = db.criar_empresa(entrada.nome)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Já existe uma empresa com esse nome.") from exc
+    _auditar(request, "empresa_criada", alvo=entrada.nome, ator=usuario["email"])
+    return criada
+
+
+@app.get("/api/auditoria", tags=["Acessos"], summary="Lista auditoria de acessos")
+def listar_auditoria(
+    limite: int = Query(default=100, ge=1, le=500),
+    _: dict[str, Any] = DEP_AUDITORIA,
+) -> list[dict[str, Any]]:
+    return db.listar_auditoria(limite)
 
 
 @app.get("/api/conectores", tags=["Conectores"], summary="Catálogo de conectores")
@@ -130,23 +430,44 @@ def modelos_credenciais() -> list[dict[str, Any]]:
     return modelos
 
 
-@app.get("/api/estatisticas", tags=["Sistema"], summary="Resumo do painel")
+@app.get(
+    "/api/estatisticas",
+    tags=["Sistema"],
+    summary="Resumo do painel",
+    dependencies=[Depends(acesso.exigir("painel.ver"))],
+)
 def estatisticas() -> dict[str, Any]:
     return db.estatisticas()
 
 
-@app.get("/api/workflows", tags=["Workflows"], summary="Lista fluxos")
+@app.get(
+    "/api/workflows",
+    tags=["Workflows"],
+    summary="Lista fluxos",
+    dependencies=[Depends(acesso.exigir("workflows.ver"))],
+)
 def listar_workflows() -> list[dict[str, Any]]:
     return db.listar_workflows()
 
 
-@app.post("/api/workflows", tags=["Workflows"], summary="Cria fluxo", status_code=201)
+@app.post(
+    "/api/workflows",
+    tags=["Workflows"],
+    summary="Cria fluxo",
+    status_code=201,
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
 def criar_workflow(entrada: WorkflowEntrada) -> dict[str, Any]:
     grafo = entrada.grafo or grafo_novo()
     return db.criar_workflow(entrada.nome, entrada.descricao, grafo, entrada.ativo)
 
 
-@app.get("/api/workflows/{id_workflow}", tags=["Workflows"], summary="Detalha fluxo")
+@app.get(
+    "/api/workflows/{id_workflow}",
+    tags=["Workflows"],
+    summary="Detalha fluxo",
+    dependencies=[Depends(acesso.exigir("workflows.ver"))],
+)
 def obter_workflow(id_workflow: str) -> dict[str, Any]:
     workflow = db.obter_workflow(id_workflow)
     if not workflow:
@@ -154,7 +475,12 @@ def obter_workflow(id_workflow: str) -> dict[str, Any]:
     return workflow
 
 
-@app.put("/api/workflows/{id_workflow}", tags=["Workflows"], summary="Atualiza fluxo")
+@app.put(
+    "/api/workflows/{id_workflow}",
+    tags=["Workflows"],
+    summary="Atualiza fluxo",
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
 def atualizar_workflow(id_workflow: str, entrada: WorkflowAtualizacao) -> dict[str, Any]:
     workflow = db.atualizar_workflow(
         id_workflow,
@@ -168,7 +494,12 @@ def atualizar_workflow(id_workflow: str, entrada: WorkflowAtualizacao) -> dict[s
     return workflow
 
 
-@app.delete("/api/workflows/{id_workflow}", tags=["Workflows"], summary="Remove fluxo")
+@app.delete(
+    "/api/workflows/{id_workflow}",
+    tags=["Workflows"],
+    summary="Remove fluxo",
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
 def apagar_workflow(id_workflow: str) -> dict[str, Any]:
     if not db.apagar_workflow(id_workflow):
         raise HTTPException(status_code=404, detail="Fluxo não encontrado.")
@@ -179,6 +510,7 @@ def apagar_workflow(id_workflow: str) -> dict[str, Any]:
     "/api/workflows/{id_workflow}/executar",
     tags=["Workflows"],
     summary="Executa fluxo manualmente",
+    dependencies=[Depends(acesso.exigir("workflows.executar"))],
 )
 def executar(id_workflow: str, corpo: ExecucaoEntrada | None = None) -> dict[str, Any]:
     workflow = db.obter_workflow(id_workflow)
@@ -209,14 +541,24 @@ def webhook(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/execucoes", tags=["Execuções"], summary="Lista execuções")
+@app.get(
+    "/api/execucoes",
+    tags=["Execuções"],
+    summary="Lista execuções",
+    dependencies=[Depends(acesso.exigir("execucoes.ver"))],
+)
 def listar_execucoes(
     limite: int = Query(default=50, ge=1, le=200),
 ) -> list[dict[str, Any]]:
     return db.listar_execucoes(limite)
 
 
-@app.get("/api/execucoes/{id_execucao}", tags=["Execuções"], summary="Detalha execução")
+@app.get(
+    "/api/execucoes/{id_execucao}",
+    tags=["Execuções"],
+    summary="Detalha execução",
+    dependencies=[Depends(acesso.exigir("execucoes.ver"))],
+)
 def obter_execucao(id_execucao: str) -> dict[str, Any]:
     execucao = db.obter_execucao(id_execucao)
     if not execucao:
@@ -224,7 +566,12 @@ def obter_execucao(id_execucao: str) -> dict[str, Any]:
     return execucao
 
 
-@app.get("/api/credenciais", tags=["Credenciais"], summary="Lista credenciais mascaradas")
+@app.get(
+    "/api/credenciais",
+    tags=["Credenciais"],
+    summary="Lista credenciais mascaradas",
+    dependencies=[Depends(acesso.exigir("credenciais.ver"))],
+)
 def listar_credenciais() -> list[dict[str, Any]]:
     return db.listar_credenciais()
 
@@ -234,6 +581,7 @@ def listar_credenciais() -> list[dict[str, Any]]:
     tags=["Credenciais"],
     summary="Cria credencial cifrada",
     status_code=201,
+    dependencies=[Depends(acesso.exigir("credenciais.gerir"))],
 )
 def criar_credencial(entrada: CredencialEntrada) -> dict[str, Any]:
     try:
@@ -248,6 +596,7 @@ def criar_credencial(entrada: CredencialEntrada) -> dict[str, Any]:
     "/api/credenciais/{id_credencial}",
     tags=["Credenciais"],
     summary="Remove credencial",
+    dependencies=[Depends(acesso.exigir("credenciais.gerir"))],
 )
 def apagar_credencial(id_credencial: str) -> dict[str, Any]:
     if not db.apagar_credencial(id_credencial):
@@ -263,7 +612,12 @@ def _expressao_e_proxima(tipo: str, expressao: str) -> tuple[str, str]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/agendamentos", tags=["Agendamentos"], summary="Lista agendamentos")
+@app.get(
+    "/api/agendamentos",
+    tags=["Agendamentos"],
+    summary="Lista agendamentos",
+    dependencies=[Depends(acesso.exigir("agendamentos.ver"))],
+)
 def listar_agendamentos() -> list[dict[str, Any]]:
     return db.listar_agendamentos()
 
@@ -273,6 +627,7 @@ def listar_agendamentos() -> list[dict[str, Any]]:
     tags=["Agendamentos"],
     summary="Cria agendamento recorrente",
     status_code=201,
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
 )
 def criar_agendamento(entrada: AgendamentoEntrada) -> dict[str, Any]:
     if not db.obter_workflow(entrada.workflow_id):
@@ -293,6 +648,7 @@ def criar_agendamento(entrada: AgendamentoEntrada) -> dict[str, Any]:
     "/api/agendamentos/verificar",
     tags=["Agendamentos"],
     summary="Verifica agendamentos vencidos agora",
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
 )
 def verificar_agendamentos() -> dict[str, int]:
     return agendador.verificar_agendamentos()
@@ -302,6 +658,7 @@ def verificar_agendamentos() -> dict[str, int]:
     "/api/agendamentos/{id_agendamento}",
     tags=["Agendamentos"],
     summary="Detalha agendamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.ver"))],
 )
 def obter_agendamento(id_agendamento: str) -> dict[str, Any]:
     agendamento = db.obter_agendamento(id_agendamento)
@@ -314,6 +671,7 @@ def obter_agendamento(id_agendamento: str) -> dict[str, Any]:
     "/api/agendamentos/{id_agendamento}",
     tags=["Agendamentos"],
     summary="Atualiza agendamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
 )
 def atualizar_agendamento(
     id_agendamento: str,
@@ -347,6 +705,7 @@ def atualizar_agendamento(
     "/api/agendamentos/{id_agendamento}",
     tags=["Agendamentos"],
     summary="Remove agendamento",
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
 )
 def apagar_agendamento(id_agendamento: str) -> dict[str, Any]:
     if not db.apagar_agendamento(id_agendamento):
@@ -358,6 +717,7 @@ def apagar_agendamento(id_agendamento: str) -> dict[str, Any]:
     "/api/agendamentos/{id_agendamento}/executar",
     tags=["Agendamentos"],
     summary="Executa agendamento agora",
+    dependencies=[Depends(acesso.exigir("agendamentos.gerir"))],
 )
 def executar_agendamento(id_agendamento: str) -> dict[str, Any]:
     agendamento = db.obter_agendamento(id_agendamento)

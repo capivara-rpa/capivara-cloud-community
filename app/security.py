@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -65,3 +68,45 @@ def mascarar(dados: dict[str, Any]) -> dict[str, Any]:
         else:
             mascarado[chave] = valor
     return mascarado
+
+
+_ALGORITMO_SENHA = "pbkdf2_sha256"
+_ITERACOES_SENHA = 200_000
+
+
+def hash_senha(senha: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", senha.encode("utf-8"), salt, _ITERACOES_SENHA
+    )
+    return f"{_ALGORITMO_SENHA}${_ITERACOES_SENHA}${salt.hex()}${digest.hex()}"
+
+
+def conferir_senha(senha: str, hash_guardado: str | None) -> bool:
+    if not hash_guardado:
+        return False
+    partes = hash_guardado.split("$")
+    if len(partes) != 4 or partes[0] != _ALGORITMO_SENHA:
+        return False
+    try:
+        iteracoes = int(partes[1])
+        salt = bytes.fromhex(partes[2])
+        esperado = bytes.fromhex(partes[3])
+    except ValueError:
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", senha.encode("utf-8"), salt, iteracoes)
+    return hmac.compare_digest(digest, esperado)
+
+
+def gerar_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def token_confere(token: str | None, hash_guardado: str | None) -> bool:
+    if not token or not hash_guardado:
+        return False
+    return hmac.compare_digest(hash_token(token), hash_guardado)

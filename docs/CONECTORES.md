@@ -50,6 +50,77 @@ Os cinco usam a credencial `microsoft_graph` e o fluxo client credentials
 (ou do nó) define o `/users/{usuario}`; sem ele o Graph usa `/me` quando o token
 for delegado.
 
+### Microsoft 365 — ampliação
+
+| Tipo | Nome | O que faz |
+| --- | --- | --- |
+| `microsoft_graph_users` | Usuários do Entra ID | Listar, obter e criar usuários |
+| `microsoft_graph_groups` | Grupos | Listar/criar grupos e gerenciar membros |
+| `microsoft_graph_sharepoint` | SharePoint/OneDrive | Buscar sites, unidades e arquivos |
+| `microsoft_graph_planner` | Planner | Listar e criar tarefas |
+| `microsoft_graph_todo` | To Do | Listar listas e tarefas |
+| `microsoft_webhook` | Webhook do Teams | Enviar card adaptativo sem credencial |
+
+Os cinco primeiros também usam a credencial `microsoft_graph`.
+
+## Git e Jira
+
+| Tipo | Credencial | Ações |
+| --- | --- | --- |
+| `gitlab` | `bearer` | projetos, issues, merge requests e tags |
+| `bitbucket` | `basic` | repositórios e pull requests |
+| `github_issues` | `bearer` | listar, criar, comentar e fechar issues |
+| `github_actions` | `bearer` | listar/disparar/cancelar runs |
+| `git_release` | `bearer` | listar, criar, obter por tag e excluir releases |
+| `jira` | `basic` | criar/buscar/obter issues, transicionar e comentar |
+
+## Google Workspace
+
+| Tipo | Credencial | Ações |
+| --- | --- | --- |
+| `google_drive` | Google (service account ou token) | listar, buscar, criar pasta, obter e excluir |
+| `google_docs` | Google | criar, ler e substituir texto |
+| `google_gmail` | Google | listar, ler, enviar, labels e rascunhos |
+| `google_calendar` | Google | listar, criar, obter e excluir eventos |
+| `google_tasks` | Google | listas e tarefas, criar/concluir/excluir |
+| `google_contacts` | Google | listar, obter e criar contatos |
+| `google_forms` | Google | criar formulário, obter e listar respostas |
+| `google_bigquery` | Google | consultar SQL, datasets e jobs |
+
+A credencial Google aceita `access_token`/`token` ou `service_account_json`
+(com `escopo`).
+
+## Produtividade e CRM
+
+| Tipo | Credencial | Ações |
+| --- | --- | --- |
+| `zoom` | `bearer` | usuários e reuniões |
+| `calendly` | `bearer` | listar, obter e criar eventos agendados |
+| `pipedrive` | `api_token` | pessoas e deals |
+| `hubspot` | `bearer` | contatos e deals |
+
+## SAP Document AI
+
+O conector `sap_document_ai` usa a **Document API** do SAP Document AI
+(Document Information Extraction) com OAuth `client_credentials`. A credencial
+pode ser montada manualmente ou a partir do service key do SAP BTP.
+
+| Ação | Campos principais | O que faz |
+| --- | --- | --- |
+| `token` | `credencial` | Valida OAuth e devolve token mascarado no trace |
+| `capacidades` | `credencial` | Lista tipos de documento/campos disponíveis |
+| `listar_clientes` | `limite` | Lista clientes lógicos |
+| `criar_cliente` | `cliente_id`, `nome_cliente` | Cria cliente lógico |
+| `enviar_documento` | `arquivo` ou `arquivo_base64`, opções de extração | Envia e retorna o `id_job` |
+| `consultar_job` | `id_job` | Consulta status/resultado |
+| `extrair_documento` | arquivo + opções + `esperar`/`tentativas` | Envia e aguarda `DONE`/`FAILED` |
+| `remover_cliente` | `id_cliente_remover` | Remove cliente lógico |
+
+Campos de extração: `campos_cabecalho`, `campos_linha`, `schema_name`,
+`schema_version`, `enriquecimento` e `opcoes` (objetos JSON/listas separadas por
+vírgula). O arquivo pode vir de um caminho dentro do projeto/pasta de dados ou
+de `arquivo_base64` (com `arquivo_nome`).
+
 ## Lógica
 
 | Tipo | Nome | O que faz |
@@ -137,6 +208,20 @@ para `listar`, `ler`, `baixar_anexos`, `mover` e marcar lido.
   "usuario": "automacao@empresa.com"
 }
 ```
+
+### SAP Document AI
+
+```json
+{
+  "client_id": "client-id-do-service-key",
+  "client_secret": "client-secret-do-service-key",
+  "token_url": "https://tenant.authentication.eu10.hana.ondemand.com/oauth/token",
+  "api_url": "https://tenant.document-information-extraction.eu10.cs.sap.com"
+}
+```
+
+`access_token`/`token` também são aceitos. URLs podem ser sobrescritas nos
+campos `token_url` e `api_url` do nó.
 
 ### Google Sheets
 

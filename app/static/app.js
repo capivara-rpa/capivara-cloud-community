@@ -18,10 +18,28 @@ const estado = {
   alterado: false,
   carregando: false,
   tema: localStorage.getItem("capivara-cloud-tema") || "claro",
+  eu: null,
+  permissoes: [],
+  usuarios: [],
+  papeis: [],
+  empresas: [],
+  auditoria: [],
+  papelEditando: null,
 };
 
 let VIEW_ATUAL = "dashboard";
 let toastTimer = null;
+
+const PERMISSAO_POR_VIEW = {
+  dashboard: "painel.ver",
+  fluxos: "workflows.ver",
+  execucoes: "execucoes.ver",
+  agendamentos: "agendamentos.ver",
+  conexoes: null,
+  credenciais: "credenciais.ver",
+  api: null,
+  acessos: "usuarios.gerir",
+};
 
 const TITULOS = {
   dashboard: ["Visão geral", "Seu centro de automação de APIs, em português."],
@@ -31,6 +49,7 @@ const TITULOS = {
   conexoes: ["Conexões", "Conectores prontos e documentação pública."],
   credenciais: ["Credenciais", "Segredos cifrados em repouso com Fernet."],
   api: ["API / Swagger", "Integre por HTTP, webhook ou OpenAPI."],
+  acessos: ["Acessos", "Usuários, papéis, permissões e auditoria."],
 };
 
 document.addEventListener("DOMContentLoaded", iniciar);
@@ -41,8 +60,14 @@ async function iniciar() {
   configurarNavegacao();
   configurarEventos();
   inicializarDrawflow();
-  await carregarTudo();
 
+  await carregarEu();
+  if (estado.eu?.auth && !estado.eu?.autenticado) {
+    document.getElementById("dialog-login").showModal();
+    return;
+  }
+
+  await carregarTudo();
   const hash = window.location.hash.replace("#", "");
   trocarView(TITULOS[hash] ? hash : "dashboard", false);
 
@@ -84,6 +109,11 @@ function aplicarTema() {
 
 function trocarView(view, atualizarHash = true) {
   if (!TITULOS[view]) return;
+  const necessaria = PERMISSAO_POR_VIEW[view];
+  if (necessaria && !pode(necessaria)) {
+    toast("Você não tem permissão para abrir esta área.", "erro");
+    return;
+  }
   VIEW_ATUAL = view;
   document.querySelectorAll(".view").forEach((secao) => {
     secao.classList.toggle("oculto", secao.id !== `view-${view}`);
@@ -110,19 +140,20 @@ function trocarView(view, atualizarHash = true) {
   if (view === "conexoes") renderizarConectores();
   if (view === "credenciais") renderizarCredenciais();
   if (view === "api") renderizarEndpoints();
+  if (view === "acessos") carregarAcessos();
 }
 
 async function carregarTudo() {
   try {
-    const [config, conectores, workflows, estatisticas, credenciais, modelos, agendamentos] =
+    const [config, conectores, modelos, workflows, estatisticas, credenciais, agendamentos] =
       await Promise.all([
         api("/api/config"),
         api("/api/conectores"),
-        api("/api/workflows"),
-        api("/api/estatisticas"),
-        api("/api/credenciais"),
         api("/api/credenciais/modelos"),
-        api("/api/agendamentos"),
+        pode("workflows.ver") ? api("/api/workflows") : [],
+        pode("painel.ver") ? api("/api/estatisticas") : null,
+        pode("credenciais.ver") ? api("/api/credenciais") : [],
+        pode("agendamentos.ver") ? api("/api/agendamentos") : [],
       ]);
 
     estado.conectores = conectores.conectores || [];
@@ -145,6 +176,8 @@ async function carregarTudo() {
     renderizarAgendamentos();
     renderizarEndpoints();
     atualizarStatusWorkflow();
+    aplicarPermissoesUI();
+    if (pode("usuarios.gerir") || pode("auditoria.ver")) await carregarAcessos();
   } catch (erro) {
     console.error(erro);
     toast(`Não foi possível carregar a API: ${erro.message}`, "erro");
@@ -161,6 +194,10 @@ async function api(caminho, opcoes = {}) {
   });
 
   if (!resposta.ok) {
+    if (resposta.status === 401 && !caminho.startsWith("/api/auth/")) {
+      const dialog = document.getElementById("dialog-login");
+      if (dialog && !dialog.open) dialog.showModal();
+    }
     let detalhe = `Erro ${resposta.status}`;
     try {
       const corpo = await resposta.json();
@@ -335,9 +372,9 @@ function atualizarStatusWorkflow() {
     chip.textContent = "salvo";
     chip.className = "chip";
   }
-  document.getElementById("btn-salvar").disabled = !temFluxo;
-  document.getElementById("btn-executar").disabled = !temFluxo;
-  document.getElementById("btn-excluir").disabled = !temFluxo;
+  document.getElementById("btn-salvar").disabled = !temFluxo || !pode("workflows.gerir");
+  document.getElementById("btn-executar").disabled = !temFluxo || !pode("workflows.executar");
+  document.getElementById("btn-excluir").disabled = !temFluxo || !pode("workflows.gerir");
 }
 
 function renderizarConjuntos() {
@@ -1324,7 +1361,344 @@ async function verificarAgendamentosAgora() {
   }
 }
 
+function pode(permissao) {
+  if (!permissao) return true;
+  if (!estado.eu) return false;
+  if (estado.eu.admin) return true;
+  return (estado.eu.permissoes || []).includes(permissao);
+}
+
+function podeView(view) {
+  return pode(PERMISSAO_POR_VIEW[view]);
+}
+
+async function carregarEu() {
+  try {
+    estado.eu = await api("/api/auth/me");
+  } catch (erro) {
+    estado.eu = null;
+    console.error(erro);
+  }
+  aplicarPermissoesUI();
+}
+
+function aplicarPermissoesUI() {
+  document.querySelectorAll("[data-permissao]").forEach((elemento) => {
+    elemento.classList.toggle("oculto", !pode(elemento.dataset.permissao));
+  });
+  document.querySelectorAll(".nav-link").forEach((botao) => {
+    botao.classList.toggle("oculto", !podeView(botao.dataset.view));
+  });
+
+  const botoes = {
+    "btn-hero-novo": "workflows.gerir",
+    "btn-novo-fluxo": "workflows.gerir",
+    "btn-salvar": "workflows.gerir",
+    "btn-executar": "workflows.executar",
+    "btn-excluir": "workflows.gerir",
+    "btn-novo-agendamento": "agendamentos.gerir",
+    "btn-verificar-agendamentos": "agendamentos.gerir",
+  };
+  Object.entries(botoes).forEach(([id, permissao]) => {
+    const botao = document.getElementById(id);
+    if (botao) botao.classList.toggle("oculto", !pode(permissao));
+  });
+
+  const formularioCredencial = document.getElementById("form-credencial");
+  if (formularioCredencial) {
+    formularioCredencial.classList.toggle("oculto", !pode("credenciais.gerir"));
+  }
+
+  const nome = estado.eu?.nome || "Visitante";
+  const email = estado.eu?.email || "faça login";
+  document.getElementById("usuario-nome").textContent = nome;
+  document.getElementById("usuario-email").textContent = email;
+  document.getElementById("usuario-avatar").textContent = nome.slice(0, 1).toUpperCase();
+  document.getElementById("btn-sair").classList.toggle("oculto", !estado.eu?.auth);
+}
+
+async function entrar(evento) {
+  evento.preventDefault();
+  const erro = document.getElementById("erro-login");
+  erro.textContent = "";
+  try {
+    await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        email: document.getElementById("login-email").value.trim(),
+        senha: document.getElementById("login-senha").value,
+      }),
+    });
+    document.getElementById("dialog-login").close();
+    await carregarEu();
+    await carregarTudo();
+    const hash = location.hash.replace("#", "");
+    const destino = Object.prototype.hasOwnProperty.call(TITULOS, hash) && podeView(hash) ? hash : "dashboard";
+    trocarView(destino, false);
+    toast(`Olá, ${estado.eu?.nome || "Capivara"}!`);
+  } catch (falha) {
+    erro.textContent = falha.message;
+  }
+}
+
+async function sair() {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch (erro) {
+    console.error(erro);
+  }
+  estado.eu = { auth: true, autenticado: false, nome: "Visitante", email: "", permissoes: [] };
+  estado.usuarios = [];
+  estado.papeis = [];
+  estado.permissoes = [];
+  estado.empresas = [];
+  estado.auditoria = [];
+  aplicarPermissoesUI();
+  document.getElementById("dialog-login").showModal();
+}
+
+async function carregarAcessos() {
+  try {
+    if (pode("usuarios.gerir")) {
+      const [usuarios, papeis, permissoes, empresas] = await Promise.all([
+        api("/api/usuarios"),
+        api("/api/papeis"),
+        api("/api/permissoes"),
+        api("/api/empresas"),
+      ]);
+      estado.usuarios = usuarios || [];
+      estado.papeis = papeis || [];
+      estado.permissoes = permissoes || [];
+      estado.empresas = empresas || [];
+      renderizarUsuarios();
+      renderizarPapeis();
+      preencherPapeis();
+      preencherPermissoes(document.getElementById("permissoes-papel"));
+    }
+    if (pode("auditoria.ver")) {
+      estado.auditoria = await api("/api/auditoria?limite=100");
+      renderizarAuditoria();
+    }
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+function preencherPapeis() {
+  const seletor = document.getElementById("usuario-form-papel");
+  seletor.innerHTML = `<option value="">Sem papel</option>${estado.papeis
+    .map((papel) => `<option value="${escapar(papel.id)}">${escapar(papel.nome)}</option>`)
+    .join("")}`;
+}
+
+function preencherPermissoes(container, selecionadas = []) {
+  if (!container) return;
+  container.innerHTML = estado.permissoes
+    .map(
+      (item) => `
+        <label>
+          <input type="checkbox" value="${escapar(item.chave)}" ${selecionadas.includes(item.chave) ? "checked" : ""}>
+          ${escapar(item.chave)} — ${escapar(item.descricao)}
+        </label>
+      `,
+    )
+    .join("");
+}
+
+function renderizarUsuarios() {
+  const corpo = document.getElementById("corpo-usuarios");
+  corpo.innerHTML = estado.usuarios
+    .map(
+      (usuario) => `
+        <tr>
+          <td><strong>${escapar(usuario.nome)}</strong></td>
+          <td>${escapar(usuario.email)}</td>
+          <td>${escapar(usuario.papeis.join(", ") || "—")}</td>
+          <td><span class="tag ${usuario.admin ? "admin" : ""}">${usuario.admin ? "sim" : "não"}</span></td>
+          <td><span class="tag ${usuario.ativo ? "ativo" : "inativo"}">${usuario.ativo ? "ativo" : "inativo"}</span></td>
+          <td>
+            <div class="acesso-acoes">
+              <button type="button" data-acao-usuario="ativo" data-id-usuario="${escapar(usuario.id)}">${usuario.ativo ? "Desativar" : "Ativar"}</button>
+              <button type="button" data-acao-usuario="admin" data-id-usuario="${escapar(usuario.id)}">${usuario.admin ? "Remover admin" : "Tornar admin"}</button>
+              <button type="button" data-acao-usuario="senha" data-id-usuario="${escapar(usuario.id)}">Nova senha</button>
+            </div>
+          </td>
+        </tr>
+      `,
+    )
+    .join("");
+}
+
+function renderizarPapeis() {
+  const alvo = document.getElementById("lista-papeis");
+  alvo.innerHTML = `<div class="lista-simples">${estado.papeis
+    .map(
+      (papel) => `
+        <div>
+          <strong>${escapar(papel.nome)}</strong>
+          <span class="tag">${papel.permissoes.length} permissões</span>
+          <p class="papel-permissoes">${escapar(papel.permissoes.join(" · ") || "nenhuma")}</p>
+          <div class="acesso-acoes">
+            <button type="button" data-permissoes-papel="${escapar(papel.id)}">Editar permissões</button>
+          </div>
+        </div>
+      `,
+    )
+    .join("")}</div>`;
+}
+
+function renderizarAuditoria() {
+  const alvo = document.getElementById("lista-auditoria");
+  if (!estado.auditoria.length) {
+    alvo.innerHTML = '<p class="vazio">Nenhum acesso registrado ainda.</p>';
+    return;
+  }
+  alvo.innerHTML = `<div class="lista-simples">${estado.auditoria
+    .map(
+      (item) => `
+        <div class="auditoria-linha">
+          <strong>${escapar(item.acao)}</strong>
+          <small>${escapar(item.ator)} · ${escapar(item.alvo || "—")} · ${formatarData(item.criado_em)}</small>
+        </div>
+      `,
+    )
+    .join("")}</div>`;
+}
+
+async function acionarUsuario(id, acao) {
+  const usuario = estado.usuarios.find((item) => item.id === id);
+  if (!usuario) return;
+  const corpo = {};
+  if (acao === "ativo") corpo.ativo = !usuario.ativo;
+  if (acao === "admin") corpo.admin = !usuario.admin;
+  if (acao === "senha") {
+    const senha = window.prompt(`Nova senha para ${usuario.email}:`);
+    if (!senha) return;
+    if (senha.length < 6) {
+      toast("A senha precisa ter pelo menos 6 caracteres.", "erro");
+      return;
+    }
+    corpo.senha = senha;
+  }
+  try {
+    await api(`/api/usuarios/${id}/acao`, {
+      method: "POST",
+      body: JSON.stringify(corpo),
+    });
+    await carregarAcessos();
+    toast("Usuário atualizado.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+function abrirPermissoes(id) {
+  const papel = estado.papeis.find((item) => item.id === id);
+  if (!papel) return;
+  estado.papelEditando = papel;
+  document.getElementById("dialog-permissoes-titulo").textContent = papel.nome;
+  document.getElementById("dialog-permissoes-subtitulo").textContent = papel.descricao || "Permissões do papel";
+  preencherPermissoes(
+    document.getElementById("dialog-permissoes-lista"),
+    papel.permissoes,
+  );
+  document.getElementById("dialog-permissoes").showModal();
+}
+
+async function salvarPermissoes() {
+  if (!estado.papelEditando) return;
+  const permissoes = Array.from(
+    document.querySelectorAll("#dialog-permissoes-lista input:checked"),
+  ).map((input) => input.value);
+  try {
+    await api(`/api/papeis/${estado.papelEditando.id}/permissoes`, {
+      method: "POST",
+      body: JSON.stringify({ permissoes }),
+    });
+    document.getElementById("dialog-permissoes").close();
+    await carregarAcessos();
+    toast("Permissões salvas.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function criarUsuario(evento) {
+  evento.preventDefault();
+  const papel = document.getElementById("usuario-form-papel").value;
+  try {
+    await api("/api/usuarios", {
+      method: "POST",
+      body: JSON.stringify({
+        nome: document.getElementById("usuario-form-nome").value.trim(),
+        email: document.getElementById("usuario-form-email").value.trim(),
+        senha: document.getElementById("usuario-form-senha").value,
+        admin: document.getElementById("usuario-form-admin").checked,
+        papeis: papel ? [papel] : [],
+      }),
+    });
+    document.getElementById("form-usuario").reset();
+    await carregarAcessos();
+    toast("Usuário criado.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function criarPapel(evento) {
+  evento.preventDefault();
+  const permissoes = Array.from(
+    document.querySelectorAll("#permissoes-papel input:checked"),
+  ).map((input) => input.value);
+  try {
+    await api("/api/papeis", {
+      method: "POST",
+      body: JSON.stringify({
+        nome: document.getElementById("papel-form-nome").value.trim(),
+        descricao: document.getElementById("papel-form-descricao").value.trim(),
+        permissoes,
+      }),
+    });
+    document.getElementById("form-papel").reset();
+    await carregarAcessos();
+    toast("Papel criado.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function criarEmpresa() {
+  const campo = document.getElementById("empresa-form-nome");
+  const nome = campo.value.trim();
+  if (!nome) return;
+  try {
+    await api("/api/empresas", {
+      method: "POST",
+      body: JSON.stringify({ nome }),
+    });
+    campo.value = "";
+    await carregarAcessos();
+    toast("Empresa criada.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
 function configurarEventos() {
+  document.getElementById("form-login").addEventListener("submit", entrar);
+  document.getElementById("btn-sair").addEventListener("click", sair);
+  document.getElementById("form-usuario").addEventListener("submit", criarUsuario);
+  document.getElementById("form-papel").addEventListener("submit", criarPapel);
+  document.getElementById("btn-nova-empresa").addEventListener("click", criarEmpresa);
+  document.getElementById("btn-atualizar-auditoria").addEventListener("click", carregarAcessos);
+  document.getElementById("btn-fechar-permissoes").addEventListener("click", () => {
+    document.getElementById("dialog-permissoes").close();
+  });
+  document.getElementById("btn-salvar-permissoes").addEventListener("click", salvarPermissoes);
+  document.getElementById("dialog-permissoes").addEventListener("click", (evento) => {
+    if (evento.target === evento.currentTarget) evento.currentTarget.close();
+  });
+
   document.getElementById("btn-hero-novo").addEventListener("click", novoWorkflow);
   document.getElementById("btn-hero-exemplo").addEventListener("click", async () => {
     if (!estado.workflows.length) {
@@ -1424,6 +1798,10 @@ function configurarEventos() {
     if (remover) removerCredencial(remover.dataset.removerCred);
     const agenda = evento.target.closest("[data-agenda-acao]");
     if (agenda) acionarAgendamento(agenda.dataset.id, agenda.dataset.agendaAcao);
+    const acaoUsuario = evento.target.closest("[data-acao-usuario]");
+    if (acaoUsuario) acionarUsuario(acaoUsuario.dataset.idUsuario, acaoUsuario.dataset.acaoUsuario);
+    const papelPermissoes = evento.target.closest("[data-permissoes-papel]");
+    if (papelPermissoes) abrirPermissoes(papelPermissoes.dataset.permissoesPapel);
   });
 
   document.addEventListener("keydown", (evento) => {
@@ -1434,6 +1812,8 @@ function configurarEventos() {
     if (evento.key === "Escape") {
       const dialog = document.getElementById("dialog-execucao");
       if (dialog.open) dialog.close();
+      const permissoes = document.getElementById("dialog-permissoes");
+      if (permissoes.open) permissoes.close();
       document.getElementById("run-panel").classList.add("oculto");
     }
     const digitando = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);

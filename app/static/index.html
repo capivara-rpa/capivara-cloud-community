@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/drawflow.min.css">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
 </head>
 <body>
   <div class="app">
@@ -37,6 +37,7 @@
         <p class="nav-titulo">Sistema</p>
         <ul>
           <li><button class="nav-link" data-view="api"><span class="nav-icone">{ }</span> API / Swagger</button></li>
+          <li data-permissao="usuarios.gerir"><button class="nav-link" data-view="acessos"><span class="nav-icone">⚿</span> Acessos</button></li>
         </ul>
       </nav>
 
@@ -46,11 +47,12 @@
           <span id="tema-texto">Modo escuro</span>
         </button>
         <div class="sidebar-usuario">
-          <span class="avatar">C</span>
+          <span class="avatar" id="usuario-avatar">C</span>
           <div>
-            <strong>Capivara</strong>
-            <small>cloud local</small>
+            <strong id="usuario-nome">Capivara</strong>
+            <small id="usuario-email">cloud local</small>
           </div>
+          <button id="btn-sair" class="botao-sair" type="button" title="Sair">Sair</button>
         </div>
       </div>
     </aside>
@@ -346,6 +348,70 @@
         </div>
       </section>
 
+      <section id="view-acessos" class="view oculto">
+        <div class="introducao">
+          <div>
+            <span class="eyebrow">GOVERNANÇA</span>
+            <h2>Usuários, papéis e permissões.</h2>
+            <p>Mesmo modelo da Lagoa: papéis com permissões específicas, sessões de 12 horas e auditoria de acesso.</p>
+          </div>
+        </div>
+
+        <div class="grid-acessos">
+          <div class="card">
+            <div class="card-cabecalho"><h3>Novo usuário</h3></div>
+            <form id="form-usuario" class="formulario">
+              <label>Nome<input id="usuario-form-nome" required placeholder="Maria"></label>
+              <label>E-mail<input id="usuario-form-email" type="email" required placeholder="maria@empresa.com"></label>
+              <label>Senha<input id="usuario-form-senha" type="password" required minlength="6" placeholder="mínimo 6 caracteres"></label>
+              <label>Papel<select id="usuario-form-papel"></select></label>
+              <label class="campo-check"><input id="usuario-form-admin" type="checkbox"> Administrador (acesso total)</label>
+              <button class="botao-primario" type="submit">Criar usuário</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-cabecalho"><h3>Novo papel</h3></div>
+            <form id="form-papel" class="formulario">
+              <label>Nome<input id="papel-form-nome" required placeholder="Operador"></label>
+              <label>Descrição<input id="papel-form-descricao" placeholder="Pode rodar fluxos"></label>
+              <fieldset class="permissoes" id="permissoes-papel"></fieldset>
+              <button class="botao-primario" type="submit">Criar papel</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-cabecalho">
+            <h3>Usuários</h3>
+            <div class="barra-acoes">
+              <input id="empresa-form-nome" placeholder="Nova empresa" aria-label="Nome da empresa">
+              <button id="btn-nova-empresa" class="botao-secundario" type="button">+ Empresa</button>
+            </div>
+          </div>
+          <div class="tabela-envolucro">
+            <table class="tabela">
+              <thead><tr><th>Nome</th><th>E-mail</th><th>Papéis</th><th>Admin</th><th>Status</th><th>Ações</th></tr></thead>
+              <tbody id="corpo-usuarios"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-duas">
+          <div class="card">
+            <div class="card-cabecalho"><h3>Papéis</h3></div>
+            <div id="lista-papeis"></div>
+          </div>
+          <div class="card">
+            <div class="card-cabecalho">
+              <h3>Auditoria recente</h3>
+              <button id="btn-atualizar-auditoria" class="botao-secundario" type="button">Atualizar</button>
+            </div>
+            <div id="lista-auditoria"></div>
+          </div>
+        </div>
+      </section>
+
       <footer class="rodape">
         Capivara Cloud · MVP local · <span id="rodape-versao">v0.1.0</span> · feito para a comunidade brasileira
       </footer>
@@ -363,9 +429,45 @@
     <div id="dialog-execucao-corpo"></div>
   </dialog>
 
+  <dialog id="dialog-login" class="tela-login">
+    <div class="tela-login-interno">
+      <div class="tela-login-marca">
+        <img src="/static/img/logo-capivara.svg" alt="Capivara" width="52" height="52">
+        <div>
+          <strong>Capivara</strong>
+          <span>Cloud</span>
+        </div>
+      </div>
+      <form id="form-login" class="login-cartao">
+        <span class="login-selo">Acesso seguro</span>
+        <h1>Bem-vindo à Capivara Cloud</h1>
+        <p>Entre para criar fluxos, agendar execuções e acompanhar o trace.</p>
+        <label>E-mail<input id="login-email" type="email" autocomplete="username" required autofocus></label>
+        <label>Senha<input id="login-senha" type="password" autocomplete="current-password" required></label>
+        <p id="erro-login" class="erro-login"></p>
+        <button class="botao-primario" type="submit">Entrar</button>
+      </form>
+      <p class="tela-login-rodape">Usuários, papéis e permissões protegem esta instância.</p>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-permissoes" class="modal">
+    <div class="modal-topo">
+      <div>
+        <h2 id="dialog-permissoes-titulo">Permissões do papel</h2>
+        <p id="dialog-permissoes-subtitulo"></p>
+      </div>
+      <button id="btn-fechar-permissoes" type="button" aria-label="Fechar">×</button>
+    </div>
+    <fieldset class="permissoes" id="dialog-permissoes-lista"></fieldset>
+    <div class="modal-acoes">
+      <button id="btn-salvar-permissoes" class="botao-primario" type="button">Salvar permissões</button>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast oculto" role="status"></div>
 
   <script src="/static/vendor/drawflow.min.js"></script>
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

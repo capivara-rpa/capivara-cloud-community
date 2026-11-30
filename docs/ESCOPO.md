@@ -30,12 +30,12 @@ em máquinas; o Cloud orquestra chamadas de API, dados e notificações.
  8. UI local com tema claro/escuro e identidade Capivara.
  9. Agendamentos recorrentes (intervalo, horário diário e cron) com pausa e
     execução imediata.
+ 10. Login local com usuários, papéis, permissões, sessão e auditoria.
 
 
 ## Fora do MVP
 
-- Autenticação de usuários e multiusuário.
-- Times, organizações e RBAC.
+- Execução distribuída, filas e alta disponibilidade.
 - Execução distribuída e filas.
 - Marketplace de conectores.
 - Cobrança.

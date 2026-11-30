@@ -44,3 +44,41 @@ class AgendamentoAtualizacao(BaseModel):
     expressao: str | None = Field(default=None, min_length=1, max_length=120)
     entrada: dict[str, Any] | None = None
     ativo: bool | None = None
+
+
+class LoginEntrada(BaseModel):
+    email: str = Field(min_length=1, max_length=160)
+    senha: str = Field(min_length=1, max_length=200)
+
+
+class UsuarioEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=1, max_length=160)
+    senha: str = Field(min_length=6, max_length=200)
+    admin: bool = False
+    empresa_id: str | None = None
+    papeis: list[str] = Field(default_factory=list)
+
+
+class UsuarioAcao(BaseModel):
+    ativo: bool | None = None
+    admin: bool | None = None
+    senha: str | None = Field(default=None, min_length=6, max_length=200)
+
+
+class PapelEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=80)
+    descricao: str = ""
+    permissoes: list[str] = Field(default_factory=list)
+
+
+class PapelPermissoes(BaseModel):
+    permissoes: list[str] = Field(default_factory=list)
+
+
+class PapelUsuario(BaseModel):
+    papel_id: str = Field(min_length=1, max_length=80)
+
+
+class EmpresaEntrada(BaseModel):
+    nome: str = Field(min_length=1, max_length=120)

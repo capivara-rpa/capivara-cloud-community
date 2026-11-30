@@ -28,8 +28,15 @@ def test_catalogo_e_modelos(cliente):
         "microsoft_graph_excel",
         "variavel",
         "transformar",
+        "gitlab",
+        "google_drive",
+        "microsoft_graph_users",
+        "utilidades_br",
     } <= tipos
+    assert len(catalogo.json()["conectores"]) == 59
     assert "Microsoft 365" in catalogo.json()["conjuntos"]
+    assert "Git" in catalogo.json()["conjuntos"]
+    assert "CRM" in catalogo.json()["conjuntos"]
     assert catalogo.json()["conjuntos"][0] == "Todos"
 
     modelos = cliente.get("/api/credenciais/modelos")

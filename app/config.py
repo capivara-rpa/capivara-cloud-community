@@ -37,3 +37,14 @@ AGENDADOR_ATIVO = os.getenv(
 INTERVALO_AGENDADOR = max(
     30, int(os.getenv("CAPIVARA_CLOUD_INTERVALO_AGENDADOR", "60"))
 )
+
+AUTH_ATIVO = os.getenv("CAPIVARA_CLOUD_AUTH", "true").strip().lower() in {
+    "1",
+    "true",
+    "sim",
+    "yes",
+}
+ADMIN_EMAIL = os.getenv("CAPIVARA_CLOUD_ADMIN_EMAIL", "admin@capivara.local")
+ADMIN_SENHA = os.getenv("CAPIVARA_CLOUD_ADMIN_SENHA", "admin")
+SESSAO_HORAS = max(1, int(os.getenv("CAPIVARA_CLOUD_SESSAO_HORAS", "12")))
+COOKIE_SESSAO = "capivara_cloud_sessao"

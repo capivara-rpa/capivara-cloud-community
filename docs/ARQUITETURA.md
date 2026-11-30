@@ -85,7 +85,15 @@ Se a variável não existir, a execução falha com mensagem clara.
   `172.16-31.x`, `192.168.x`, `169.254.x` e nomes privados por padrão.
 - Para desenvolvimento, `CAPIVARA_CLOUD_PERMITIR_REDE_LOCAL=true`.
 - O trace mascara `headers`, `token`, `senha`, `secret` e chaves equivalentes.
-- O MVP não tem login; não exponha a porta na internet sem autenticação/TLS.
+- Login/RBAC: `POST /api/auth/login` grava só o hash da sessão; o cookie é
+  `HttpOnly` e também aceita `Authorization: Bearer`.
+- `acesso.exigir(permissao)` protege as rotas; papéis e usuários ficam no
+  SQLite (`usuarios`, `papeis`, `permissoes`, `sessoes`, `auditoria`).
+- `painel.ver`, `workflows.ver/gerir/executar`, `execucoes.ver`,
+  `agendamentos.ver/gerir`, `credenciais.ver/gerir`, `usuarios.gerir` e
+  `auditoria.ver` são as permissões atuais; admin bypassa todas.
+- Rotas públicas: health/config/conectores/modelos de credencial/docs e webhook.
+- Para produção, use HTTPS e troque as credenciais do admin inicial.
 
 ## Decisões
 

@@ -27,15 +27,22 @@ credenciais cifradas e execução observável.
 - Workflows com **gatilho manual** e **webhook** (`POST /api/webhooks/{id}`).
 - Execução com **trace por passo** (entrada, saída, duração e erro).
 - Credenciais **cifradas com Fernet**; a API só devolve valores mascarados.
-- Catálogo com **28 conectores**: e-mail SMTP/IMAP (envio, leitura e anexos),
-  Microsoft 365 via Graph (Outlook, Teams, Calendar, Excel Online e OneDrive),
-  Excel local, Slack, Teams, Google Sheets, HTTP, Telegram, Discord, Notion,
-  Airtable, GitHub, Stripe, OpenAI, WhatsApp, variáveis, transformações,
-  condição, JSON, espera, log e fim.
+- Catálogo com **59 conectores**: e-mail SMTP/IMAP (envio, leitura e anexos),
+  Microsoft 365 via Graph (Outlook, Teams, Calendar, Excel Online, OneDrive,
+  usuários, grupos, SharePoint, Planner e To Do), Google Workspace (Drive,
+  Docs, Gmail, Agenda, Tasks, Contacts, Forms e BigQuery), Git (GitLab,
+  Bitbucket, GitHub Issues/Actions/Releases e Jira), Zoom, Calendly, Pipedrive,
+  HubSpot, Excel local, Slack, Teams, Google Sheets, HTTP, Telegram, Discord,
+  Notion, Airtable, GitHub, Stripe, OpenAI, WhatsApp, variáveis (renderizar,
+  validar, mesclar, mapear e tabela de decisão), utilidades Brasil,
+  transformações, condição, JSON, espera, log e fim, além de **SAP Document AI**
+  (OAuth, capacidades, clientes, upload e extração de documentos).
 - Paleta com filtros por conjunto e **logos reais** das tecnologias.
 - **Swagger** em `/docs`, ReDoc em `/redoc` e OpenAPI em `/openapi.json`.
 - Bloqueio de SSRF para URLs locais/privadas (liberável em desenvolvimento).
 - Tema claro/escuro e identidade visual Capivara.
+- Login com **RBAC** (usuários, papéis, permissões e sessão), igual ao modelo
+  da Lagoa; senha com PBKDF2, cookie `HttpOnly` e auditoria de acessos.
 
 ## Rodar localmente
 
@@ -49,8 +56,10 @@ cp .env.example .env
 python -m app.main
 ```
 
-Abra <http://127.0.0.1:8787/>. O Swagger fica em
-<http://127.0.0.1:8787/docs>.
+Abra <http://127.0.0.1:8787/>. No primeiro acesso, entre com
+`admin@capivara.local` / `admin` (ou com `CAPIVARA_CLOUD_ADMIN_EMAIL` e
+`CAPIVARA_CLOUD_ADMIN_SENHA` do seu `.env`) e troque a senha na aba
+**Acessos**. O Swagger fica em <http://127.0.0.1:8787/docs>.
 
 Também dá para usar o wrapper:
 
@@ -69,11 +78,12 @@ scripts\run.bat
 ```text
 app/
   main.py        FastAPI, rotas e Swagger
+  acesso.py      RBAC, sessão e verificações de permissão
   engine.py      motor de execução do grafo
   agendador.py   execuções recorrentes (intervalo/diário/cron)
   connectors.py  catálogo + handlers dos conectores
-  db.py          SQLite (workflows, execuções, passos, credenciais, agendamentos)
-  security.py    Fernet, máscara de segredos
+  db.py          SQLite (workflows, execuções, credenciais, agendamentos e acessos)
+  security.py    Fernet, máscara de segredos, PBKDF2 e tokens
   template.py    resolução de {{ variáveis }}, JSON e validação de URL
   exemplos.py    workflows de exemplo
   schemas.py     modelos Pydantic
@@ -89,6 +99,9 @@ tests/           pytest
 | --- | --- | --- |
 | GET | `/api/health` | Saúde da API |
 | GET | `/api/config` | Versão e metadados |
+| POST | `/api/auth/login` | Login (cookie HttpOnly + token) |
+| POST | `/api/auth/logout` | Encerra a sessão |
+| GET | `/api/auth/me` | Usuário autenticado e permissões |
 | GET | `/api/conectores` | Catálogo de conectores |
 | GET | `/api/workflows` | Lista fluxos |
 | POST | `/api/workflows` | Cria fluxo |
@@ -109,6 +122,14 @@ tests/           pytest
 | GET | `/api/credenciais` | Lista mascarada |
 | POST | `/api/credenciais` | Cria credencial cifrada |
 | DELETE | `/api/credenciais/{id}` | Remove credencial |
+| GET | `/api/usuarios` | Lista usuários |
+| POST | `/api/usuarios` | Cria usuário |
+| POST | `/api/usuarios/{id}/acao` | Ativa, desativa, troca admin ou senha |
+| GET | `/api/papeis` | Lista papéis |
+| POST | `/api/papeis` | Cria papel |
+| POST | `/api/papeis/{id}/permissoes` | Define permissões do papel |
+| GET | `/api/permissoes` | Permissões disponíveis |
+| GET | `/api/auditoria` | Auditoria de acessos |
 
 Exemplo de webhook:
 
@@ -142,6 +163,10 @@ segundos; o botão **Verificar agora** força uma checagem imediata.
 | `CAPIVARA_CLOUD_AGENDADOR` | `true` | Liga a thread de agendamentos |
 | `CAPIVARA_CLOUD_INTERVALO_AGENDADOR` | `60` | Intervalo mínimo de verificação (segundos) |
 | `CAPIVARA_CLOUD_FUSO` | `America/Sao_Paulo` | Fuso para `diario` e `cron` |
+| `CAPIVARA_CLOUD_AUTH` | `true` | Exige login e RBAC |
+| `CAPIVARA_CLOUD_ADMIN_EMAIL` | `admin@capivara.local` | E-mail do admin inicial |
+| `CAPIVARA_CLOUD_ADMIN_SENHA` | `admin` | Senha do admin inicial |
+| `CAPIVARA_CLOUD_SESSAO_HORAS` | `12` | Duração da sessão |
 
 ## Segurança
 
@@ -149,8 +174,11 @@ segundos; o botão **Verificar agora** força uma checagem imediata.
 - A listagem devolve apenas valores mascarados.
 - Segredos conhecidos (`senha`, `token`, `headers`, etc.) são mascarados no trace.
 - URLs privadas/localhost são bloqueadas por padrão para reduzir SSRF.
-- Para produção, coloque atrás de HTTPS, autenticação e uma chave gerenciada
-  (KMS/keyring), não no arquivo local.
+- Login usa PBKDF2-HMAC-SHA256 para senhas e tokens com apenas o hash no banco.
+- A sessão vai em cookie `HttpOnly` (ou `Authorization: Bearer` para integrações).
+- Papéis limitam rotas e ações da UI; administradores têm acesso total.
+- Para produção, coloque atrás de HTTPS e troque a senha/admin padrão; uma
+  chave gerenciada (KMS/keyring) ainda é recomendada.
 
 ## Qualidade
 
@@ -162,9 +190,9 @@ python -m compileall app
 
 ## Status
 
-MVP local em desenvolvimento. O foco é validar o editor visual, o motor de
-execução, os conectores iniciais e a experiência de API pública antes de
-adicionar autenticação, multiusuário e execução distribuída.
+MVP local em desenvolvimento. Editor visual, motor de execução, conectores,
+agendamentos e RBAC já funcionam. Ainda estão fora de escopo a execução
+distribuída, filas e cobrança.
 
 ## Comunidade
 

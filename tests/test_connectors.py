@@ -1,8 +1,23 @@
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 
+from app import connectors
 from app.connectors import executar
+
+
+class RespostaSapFalsa:
+    def __init__(self, dados, status_code=200):
+        self.dados = dados
+        self.status_code = status_code
+        self.text = json.dumps(dados)
+        self.headers = {"content-type": "application/json"}
+
+    def json(self):
+        return self.dados
 
 
 def test_log_retorna_mensagem():
@@ -135,11 +150,15 @@ def test_catalogo_tem_conjuntos_logos_e_campos_condicionais():
     from app.connectors import CATALOGO
 
     por_tipo = {item["tipo"]: item for item in CATALOGO}
-    assert len(CATALOGO) == 28
+    assert len(CATALOGO) == 59
     assert por_tipo["microsoft_graph_excel"]["conjunto"] == "Microsoft 365"
     assert por_tipo["microsoft_graph_excel"]["logo"].endswith("microsoftexcel.svg")
     assert por_tipo["email"]["logo"].endswith("email.svg")
     assert por_tipo["variavel"]["conjunto"] == "Variáveis"
+    assert por_tipo["gitlab"]["conjunto"] == "Git"
+    assert por_tipo["google_drive"]["conjunto"] == "Google Workspace"
+    assert por_tipo["hubspot"]["conjunto"] == "CRM"
+    assert por_tipo["utilidades_br"]["conjunto"] == "Dados"
 
     acao = next(campo for campo in por_tipo["email"]["campos"] if campo["nome"] == "acao")
     assert "listar" in acao["opcoes"]
@@ -205,3 +224,256 @@ def test_microsoft_graph_email_monta_payload(monkeypatch):
     assert mensagem["subject"] == "Relatório"
     assert mensagem["body"] == {"contentType": "HTML", "content": "<b>Oi</b>"}
     assert mensagem["toRecipients"][0]["emailAddress"]["address"] == "cliente@empresa.com"
+
+
+def test_catalogo_ampliado_tem_perfis_rest_e_novos_conjuntos():
+    from app.connectors import CATALOGO, REST_PERFIS
+
+    tipos = {item["tipo"] for item in CATALOGO}
+    assert len(REST_PERFIS) == 24
+    assert {
+        "gitlab",
+        "bitbucket",
+        "github_issues",
+        "github_actions",
+        "git_release",
+        "jira",
+        "google_drive",
+        "google_docs",
+        "google_gmail",
+        "google_calendar",
+        "google_tasks",
+        "google_contacts",
+        "google_forms",
+        "google_bigquery",
+        "microsoft_graph_users",
+        "microsoft_graph_groups",
+        "microsoft_graph_sharepoint",
+        "microsoft_graph_planner",
+        "microsoft_graph_todo",
+        "microsoft_webhook",
+        "zoom",
+        "calendly",
+        "pipedrive",
+        "hubspot",
+        "renderizar_template",
+        "validar_variaveis",
+        "mesclar_dados",
+        "mapear_valores",
+        "tabela_decisao",
+        "utilidades_br",
+        "sap_document_ai",
+    } <= tipos
+
+
+def test_novos_conectores_locais_de_variaveis_e_dados():
+    contexto = {"vars": {"nome": "Ana"}}
+    assert executar("renderizar_template", {"modelo": "Olá, {{ vars.nome }}!"}, contexto)[
+        "resultado"
+    ] == "Olá, Ana!"
+
+    validado = executar("validar_variaveis", {"nomes": "nome, cpf", "falhar": False}, contexto)
+    assert validado["ok"] is False
+    assert validado["faltando"] == ["cpf"]
+
+    mesclado = executar(
+        "mesclar_dados", {"destino": '{"a": 1}', "origem": '{"b": 2}'}, {}
+    )
+    assert mesclado["resultado"] == {"a": 1, "b": 2}
+
+    mapeado = executar(
+        "mapear_valores",
+        {"valor": "SP", "mapeamento": '{"SP": "São Paulo"}', "padrao": "Outro"},
+        {},
+    )
+    assert mapeado["resultado"] == "São Paulo"
+
+    decidido = executar(
+        "tabela_decisao",
+        {
+            "entrada": '{"uf": "SP"}',
+            "regras": '[{"quando":{"uf":"SP"},"entao":"Aprovado"}]',
+            "padrao": "Rejeitado",
+        },
+        {},
+    )
+    assert decidido["resultado"] == "Aprovado"
+
+    assert executar("utilidades_br", {"acao": "cpf_validar", "valor": "529.982.247-25"}, {})[
+        "resultado"
+    ] is True
+    assert executar("utilidades_br", {"acao": "cep_formatar", "valor": "01310100"}, {})[
+        "resultado"
+    ] == "01310-100"
+
+
+def test_conector_rest_generico_monta_pedido(monkeypatch):
+    import httpx
+
+    from app import connectors
+
+    chamadas = {}
+
+    class ClienteFalso:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, **kwargs):
+            chamadas["pedido"] = kwargs
+            return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(connectors.httpx, "Client", ClienteFalso)
+    saida = executar(
+        "microsoft_webhook",
+        {
+            "base_url": "https://example.com/webhook",
+            "titulo": "Capivara",
+            "texto": "Funcionou",
+        },
+        {},
+    )
+
+    assert saida["status"] == 200
+    assert saida["json"] == {"ok": True}
+    pedido = chamadas["pedido"]
+    assert pedido["method"] == "POST"
+    assert pedido["url"] == "https://example.com/webhook"
+    assert pedido["json"]["title"] == "Capivara"
+    assert pedido["json"]["text"] == "Funcionou"
+
+
+def test_conector_rest_exige_credencial_quando_configurado():
+    with pytest.raises(ValueError, match="credencial com token"):
+        executar("gitlab", {"projeto": "grupo/projeto"}, {})
+
+
+def test_conector_graph_generico_usa_novo_perfil(monkeypatch):
+    import httpx
+
+    from app import connectors, db
+
+    db.criar_credencial(
+        "graph_usuarios_teste",
+        "microsoft_graph",
+        {
+            "tenant_id": "tenant",
+            "client_id": "client",
+            "client_secret": "segredo",
+        },
+    )
+
+    def post_falso(url, **kwargs):
+        return httpx.Response(200, json={"access_token": "token-teste"})
+
+    chamadas = {}
+
+    class ClienteFalso:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, **kwargs):
+            chamadas["pedido"] = kwargs
+            return httpx.Response(200, json={"value": []})
+
+    monkeypatch.setattr(connectors.httpx, "post", post_falso)
+    monkeypatch.setattr(connectors.httpx, "Client", ClienteFalso)
+    saida = executar("microsoft_graph_users", {"credencial": "graph_usuarios_teste"}, {})
+
+    assert saida["json"] == {"value": []}
+    pedido = chamadas["pedido"]
+    assert pedido["url"] == "https://graph.microsoft.com/v1.0/users"
+    assert pedido["headers"]["Authorization"] == "Bearer token-teste"
+
+
+def test_sap_document_ai_extrai_documento(monkeypatch):
+    chamadas = {"get": [], "request": []}
+    credencial = {
+        "dados": {
+            "client_id": "id-sap",
+            "client_secret": "segredo-sap",
+            "token_url": "https://auth.exemplo.com/oauth/token",
+            "api_url": "https://sap.exemplo.com",
+        }
+    }
+    monkeypatch.setattr(
+        connectors,
+        "obter_credencial",
+        lambda nome, mascarar_dados=False: credencial,
+    )
+
+    def get_falso(url, **kwargs):
+        chamadas["get"].append((url, kwargs))
+        return RespostaSapFalsa({"access_token": "tok-sap"})
+
+    respostas = [
+        RespostaSapFalsa({"id": "job-123", "status": "PENDING"}),
+        RespostaSapFalsa({"id": "job-123", "status": "DONE", "headerFields": {}}),
+    ]
+
+    def request_falso(metodo, url, **kwargs):
+        chamadas["request"].append((metodo, url, kwargs))
+        return respostas.pop(0)
+
+    monkeypatch.setattr(connectors.httpx, "get", get_falso)
+    monkeypatch.setattr(connectors.httpx, "request", request_falso)
+    monkeypatch.setattr(connectors.time, "sleep", lambda _segundos: None)
+
+    saida = executar(
+        "sap_document_ai",
+        {
+            "acao": "extrair_documento",
+            "credencial": "sap",
+            "arquivo_base64": base64.b64encode(b"%PDF teste").decode(),
+            "arquivo_nome": "nota.pdf",
+            "cliente_id": "cliente-teste",
+            "tipo_documento": "invoice",
+            "campos_cabecalho": ["documentNumber", "grossAmount"],
+            "tentativas": 2,
+            "intervalo": 0,
+        },
+        {},
+    )
+
+    assert saida["status"] == "DONE"
+    assert saida["id_job"] == "job-123"
+    assert chamadas["get"][0][1]["auth"] == ("id-sap", "segredo-sap")
+    envio = chamadas["request"][0]
+    assert envio[1].endswith("/document-information-extraction/v1/document/jobs")
+    opcoes = json.loads(envio[2]["data"]["options"])
+    assert opcoes["clientId"] == "cliente-teste"
+    assert opcoes["extraction"]["headerFields"] == ["documentNumber", "grossAmount"]
+    consulta = chamadas["request"][1]
+    assert consulta[1].endswith("/document/jobs/job-123")
+    assert consulta[2]["params"] == {"extractedValues": "true"}
+
+
+def test_sap_document_ai_token_nunca_devolve_segredo(monkeypatch):
+    credencial = {
+        "dados": {
+            "client_id": "id-sap",
+            "client_secret": "segredo-sap",
+            "token_url": "https://auth.exemplo.com/oauth/token",
+            "api_url": "https://sap.exemplo.com",
+        }
+    }
+    monkeypatch.setattr(
+        connectors,
+        "obter_credencial",
+        lambda nome, mascarar_dados=False: credencial,
+    )
+
+    def get_falso(url, **kwargs):
+        return RespostaSapFalsa({"access_token": "tok-sap"})
+
+    monkeypatch.setattr(connectors.httpx, "get", get_falso)
+
+    saida = executar("sap_document_ai", {"acao": "token", "credencial": "sap"}, {})
+    assert saida["token"] == "********"
+    assert "segredo-sap" not in json.dumps(saida)
+    assert "tok-sap" not in json.dumps(saida)
