@@ -1178,6 +1178,44 @@ function chaveDiaAgenda(data) {
   return `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, "0")}-${String(data.getDate()).padStart(2, "0")}`;
 }
 
+function minutosDoDia(hhmm) {
+  const partes = String(hhmm || "00:00").split(":");
+  return Number(partes[0] || 0) * 60 + Number(partes[1] || 0);
+}
+
+function congelamentosNoDia(chave) {
+  if (!chave) return [];
+  const [ano, mes, dia] = chave.split("-").map((valor) => Number(valor));
+  if (!ano || !mes || !dia) return [];
+  const data = new Date(ano, mes - 1, dia);
+  const diaSemana = ((data.getDay() + 6) % 7) + 1; // 1=Seg..7=Dom
+  return (estado.congelamentos || []).filter((item) => {
+    if (!item.ativo) return false;
+    if (item.tipo === "data") return String(item.data || "") === chave;
+    if (item.tipo === "semanal") return Number(item.dia_semana) === diaSemana;
+    return false;
+  });
+}
+
+function estadoCongelamentoDia(chave) {
+  const itens = congelamentosNoDia(chave);
+  if (!itens.length) return { congelado: false, parcial: false };
+  const inicioDoDia = 0;
+  const fimDoDia = 24 * 60;
+  let coberto = 0;
+  itens.forEach((item) => {
+    const inicio = minutosDoDia(item.hora_inicio);
+    const fim = minutosDoDia(item.hora_fim);
+    if (fim <= inicio) {
+      coberto += fimDoDia - inicio;
+    } else {
+      coberto += Math.max(0, Math.min(fimDoDia, fim) - Math.max(inicioDoDia, inicio));
+    }
+  });
+  const congelado = coberto >= fimDoDia;
+  return { congelado, parcial: !congelado };
+}
+
 function renderizarCalendarioAgendamentos() {
   const { ano, mes } = estado.calendarioAgenda;
   const titulo = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(ano, mes - 1, 1));
@@ -1210,9 +1248,12 @@ function renderizarCalendarioAgendamentos() {
     data.setDate(inicio.getDate() + indice);
     const chave = chaveDiaAgenda(data);
     const eventos = porDia.get(chave) || [];
+    const estadoCong = estadoCongelamentoDia(chave);
     const classes = ["cal-dia"];
     if (data.getMonth() !== mes - 1) classes.push("fora");
     if (chave === hojeChave) classes.push("hoje");
+    if (estadoCong.congelado) classes.push("congelado-dia");
+    if (estadoCong.parcial) classes.push("congelado-parcial");
     const botoes = eventos
       .slice(0, 3)
       .map((execucao) => {
@@ -1223,7 +1264,8 @@ function renderizarCalendarioAgendamentos() {
       })
       .join("");
     const mais = eventos.length > 3 ? `<span class="cal-mais">+${eventos.length - 3}</span>` : "";
-    html += `<div class="${classes.join(" ")}"><span class="cal-numero">${data.getDate()}</span>${botoes}${mais}</div>`;
+    const gelo = estadoCong.parcial ? '<span class="cal-gelo" title="Janela de congelamento neste dia (horário parcial)">🧊</span>' : "";
+    html += `<div class="${classes.join(" ")}"><span class="cal-numero">${data.getDate()}</span>${gelo}${botoes}${mais}</div>`;
   }
   document.getElementById("cal-agenda-grade").innerHTML = html;
 }

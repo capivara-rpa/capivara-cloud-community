@@ -191,7 +191,7 @@
       </section>
 
       <section id="view-agendamentos" class="view oculto">
-        <div class="barra-acoes">
+        <div class="barra-acoes barra-acoes-agenda">
           <button type="button" class="botao-primario" id="btn-novo-agendamento">+ Novo agendamento</button>
           <div class="segmentado" role="group" aria-label="Visualização dos agendamentos">
             <button type="button" class="botao-secundario ativo" id="btn-agenda-lista">Lista</button>
@@ -199,10 +199,10 @@
           </div>
           <button type="button" class="botao-secundario" id="btn-verificar-agendamentos">Verificar agora</button>
           <button type="button" class="botao-secundario" id="btn-atualizar-agendamentos">Atualizar</button>
-          <span class="dica">Disparos automáticos por intervalo, horário ou cron.</span>
+          <span class="dica dica-agenda">Disparos automáticos por intervalo, horário ou cron.</span>
         </div>
-
         <form id="form-agendamento" class="form-agendamento oculto">
+          <p class="dica">Dispare o fluxo em horários definidos. Use <strong>Lista</strong> ou <strong>Calendário</strong> para acompanhar.</p>
           <div class="campo">
             <label for="agenda-workflow">Fluxo</label>
             <select id="agenda-workflow" required></select>
@@ -278,10 +278,10 @@
           <div class="calendario-grade" id="cal-agenda-grade"></div>
         </div>
 
-        <div class="congelamento-topo">
+        <div class="barra-acoes congelamento-topo">
           <div>
             <h3>Congelamento produtivo</h3>
-            <p class="dica">Pausa apenas disparos automáticos. Execuções manuais continuam liberadas.</p>
+            <span class="dica">Pausa só os disparos automáticos. Execuções manuais continuam liberadas.</span>
           </div>
           <button type="button" class="botao-secundario" id="btn-novo-congelamento">+ Janela de congelamento</button>
         </div>
@@ -292,7 +292,7 @@
             <input id="cong-nome" required maxlength="120" placeholder="Fechamento mensal" autocomplete="off">
           </div>
           <div class="campo">
-            <label for="cong-tipo">Recorrência</label>
+            <label for="cong-tipo">Repetição</label>
             <select id="cong-tipo">
               <option value="semanal">Toda semana</option>
               <option value="data">Data específica</option>
