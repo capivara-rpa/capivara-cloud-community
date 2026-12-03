@@ -2576,3 +2576,259 @@ a:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ======================================================================
+   Ecossistema Capivara — mesma linguagem visual da Lagoa
+   Botões, tabelas, ações de linha, selos e alternador seguem os mesmos
+   tamanhos, raios, fontes e cores da Lagoa (core/control_room/estatico).
+   ====================================================================== */
+
+/* Botões */
+.botao-primario,
+.botao-secundario,
+.botao-perigo {
+  border-radius: var(--raio-pequeno);
+  font-family: var(--fonte-titulo);
+  font-size: 13px;
+  padding: 9px 16px;
+}
+
+.botao-primario {
+  background: linear-gradient(135deg, #2BC07A, #1FA463 55%, #178A52);
+  box-shadow: 0 2px 6px rgba(31, 164, 99, 0.25);
+}
+
+.botao-primario:hover {
+  background: linear-gradient(135deg, #35D089, #22B06E 55%, #1FA463);
+  box-shadow: 0 6px 14px rgba(31, 164, 99, 0.35);
+}
+
+.botao-secundario {
+  background: transparent;
+  color: var(--texto-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 8px 14px;
+}
+
+.botao-secundario:hover {
+  border-color: rgba(31, 164, 99, 0.5);
+  color: var(--primaria);
+}
+
+/* Tabelas: degradê na linha inteira do cabeçalho (sem "listras" por coluna) */
+.tabela-envolucro {
+  border-radius: var(--raio-pequeno);
+  box-shadow: none;
+}
+
+.tabela thead tr {
+  background: linear-gradient(135deg, #1FA463, #178A52);
+}
+
+[data-tema="escuro"] .tabela thead tr {
+  background: linear-gradient(135deg, #168A52, #0E6B3F);
+}
+
+.tabela th {
+  background: transparent;
+  font-family: var(--fonte-titulo);
+  font-size: 11.5px;
+  letter-spacing: 0.6px;
+  padding: 11px 16px;
+  text-transform: uppercase;
+}
+
+.tabela td {
+  padding: 10px 16px;
+}
+
+.tabela tbody tr:nth-child(even) {
+  background: rgba(31, 164, 99, 0.025);
+}
+
+.tabela tbody tr:hover {
+  background: rgba(31, 164, 99, 0.06);
+}
+
+.tabela td.celula-acoes {
+  text-align: right;
+  white-space: nowrap;
+  width: 1%;
+}
+
+.tabela:has(td.celula-acoes) thead th:last-child {
+  text-align: right;
+}
+
+.celula-acoes .acoes-tabela,
+.celula-acoes .acesso-acoes {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+input[type="file"]::file-selector-button {
+  background: transparent;
+  border: 1px solid var(--card-borda);
+  border-radius: var(--raio-pequeno);
+  color: var(--texto-2);
+  cursor: pointer;
+  font-family: var(--fonte-titulo);
+  font-size: 12px;
+  margin-right: 10px;
+  padding: 5px 10px;
+}
+
+/* Ações de linha (botões pequenos com contorno, como na Lagoa) */
+.acoes-tabela {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.acao,
+.acesso-acoes button {
+  background: transparent;
+  border: 1px solid var(--card-borda);
+  border-radius: var(--raio-pequeno);
+  color: var(--texto-2);
+  cursor: pointer;
+  font-family: var(--fonte-titulo);
+  font-size: 11.5px;
+  padding: 4px 10px;
+  transition: all 0.12s ease;
+}
+
+.acao:hover,
+.acesso-acoes button:hover {
+  background: rgba(31, 164, 99, 0.06);
+  border-color: rgba(31, 164, 99, 0.5);
+  color: var(--primaria);
+}
+
+.acao.perigo:hover {
+  background: rgba(192, 57, 43, 0.06);
+  border-color: rgba(192, 57, 43, 0.5);
+  color: var(--perigo);
+}
+
+/* Selos */
+.tag {
+  background: rgba(107, 114, 128, 0.12);
+  border: 0;
+  color: var(--texto-2);
+  display: inline-flex;
+  font-family: var(--fonte-titulo);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  padding: 3px 9px;
+}
+
+.tag.ativo,
+.tag.sim {
+  background: rgba(31, 164, 99, 0.16);
+  color: var(--sucesso);
+}
+
+.tag.pausado {
+  background: rgba(107, 114, 128, 0.16);
+  color: var(--texto-2);
+}
+
+.status {
+  font-family: var(--fonte-titulo);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  padding: 4px 10px;
+}
+
+/* Alternador Lista | Calendário em pílula */
+.segmentado {
+  background: var(--bg);
+  border-radius: 999px;
+  gap: 3px;
+  overflow: visible;
+  padding: 3px;
+}
+
+.segmentado .botao-secundario {
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  padding: 5px 12px;
+}
+
+.segmentado .botao-secundario.ativo {
+  background: var(--primaria);
+  color: #FFFFFF;
+}
+
+/* Agendamentos dentro de cards, como o painel da Lagoa */
+.card-agenda {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card-agenda + .card-agenda {
+  margin-top: 16px;
+}
+
+.card-agenda .card-cabecalho {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.card-agenda .form-agendamento,
+.card-agenda .calendario {
+  background: rgba(31, 164, 99, 0.04);
+  border-radius: var(--raio-pequeno);
+  box-shadow: none;
+  margin: 0;
+}
+
+.card-agenda .calendario {
+  background: transparent;
+}
+
+/* Checkboxes ao lado do rótulo (permissões, "Administrador"), como na Lagoa */
+.formulario label.campo-check,
+.formulario .permissoes label {
+  align-items: flex-start;
+  flex-direction: row;
+  gap: 8px;
+  line-height: 1.4;
+}
+
+.formulario label.campo-check input[type="checkbox"],
+.formulario .permissoes input[type="checkbox"] {
+  flex: none;
+  height: 14px;
+  margin-top: 1px;
+  width: 14px;
+}
+
+.formulario .permissoes label {
+  font-weight: 500;
+}
+
+/* Formulários de agendamento: ajuda ocupa a linha toda, botões no fim */
+.form-agendamento > .dica {
+  grid-column: 1 / -1;
+  margin-left: 0;
+  text-align: left;
+}
+
+.form-agendamento .campo-botao {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--primaria);
+}

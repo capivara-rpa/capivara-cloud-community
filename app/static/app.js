@@ -46,7 +46,7 @@ const TITULOS = {
   dashboard: ["Visão geral", "Seu centro de automação de APIs, em português."],
   fluxos: ["Fluxos", "Monte o fluxo no canvas e configure cada bloco."],
   execucoes: ["Execuções", "Histórico completo com trace por passo."],
-  agendamentos: ["Agendamentos", "Disparos automáticos por intervalo, horário ou cron — como na Lagoa."],
+  agendamentos: ["Agendamentos", "Disparos automáticos por intervalo, horário ou cron."],
   conexoes: ["Conexões", "Conectores prontos e documentação pública."],
   credenciais: ["Credenciais", "Segredos cifrados em repouso com Fernet."],
   api: ["API / Swagger", "Integre por HTTP, webhook ou OpenAPI."],
@@ -937,7 +937,7 @@ function renderizarExecucoes() {
           <td><span class="tag">${escapar(execucao.gatilho)}</span></td>
           <td class="mono">${escapar(formatarData(execucao.inicio))}</td>
           <td class="mono">${escapar(formatarDuracao(execucao.duracao_ms))}</td>
-          <td><button class="link" type="button" data-execucao="${escapar(execucao.id)}">Detalhes</button></td>
+          <td class="celula-acoes"><button class="acao" type="button" data-execucao="${escapar(execucao.id)}">Detalhes</button></td>
         </tr>
       `,
     )
@@ -1291,10 +1291,12 @@ function renderizarTabelaAgendamentos() {
           <td class="mono">${formatarData(agendamento.proxima_execucao)}</td>
           <td>${agendamento.execucoes} exec.<br><small class="mono">Última: ${formatarData(agendamento.ultima_execucao)}</small>${erro}</td>
           <td><span class="tag ${ativo ? "ativo" : "pausado"}">${ativo ? "ativo" : "pausado"}</span></td>
-          <td class="acoes-tabela">
-            <button type="button" class="link" data-agenda-acao="rodar" data-id="${id}">Rodar</button>
-            <button type="button" class="link" data-agenda-acao="${ativo ? "pausar" : "ativar"}" data-id="${id}">${ativo ? "Pausar" : "Ativar"}</button>
-            <button type="button" class="link" data-agenda-acao="remover" data-id="${id}">Remover</button>
+          <td class="celula-acoes">
+            <div class="acoes-tabela">
+              <button type="button" class="acao" data-agenda-acao="rodar" data-id="${id}">Executar</button>
+              <button type="button" class="acao" data-agenda-acao="${ativo ? "pausar" : "ativar"}" data-id="${id}">${ativo ? "Pausar" : "Ativar"}</button>
+              <button type="button" class="acao perigo" data-agenda-acao="remover" data-id="${id}">Remover</button>
+            </div>
           </td>
         </tr>
       `;
@@ -1348,9 +1350,11 @@ function renderizarCongelamentos() {
           <td><strong>${escapar(item.nome)}</strong><br><small>${escapar(item.tipo)}</small></td>
           <td>${escapar(descricaoCongelamento(item))}</td>
           <td><span class="tag ${item.ativo ? "ativo" : "pausado"}">${item.ativo ? "ativa" : "pausada"}</span></td>
-          <td class="acoes-tabela">
-            <button type="button" class="link" data-congelamento-acao="${item.ativo ? "pausar" : "ativar"}" data-id="${id}">${item.ativo ? "Pausar" : "Ativar"}</button>
-            <button type="button" class="link" data-congelamento-acao="remover" data-id="${id}">Remover</button>
+          <td class="celula-acoes">
+            <div class="acoes-tabela">
+              <button type="button" class="acao" data-congelamento-acao="${item.ativo ? "pausar" : "ativar"}" data-id="${id}">${item.ativo ? "Pausar" : "Ativar"}</button>
+              <button type="button" class="acao perigo" data-congelamento-acao="remover" data-id="${id}">Remover</button>
+            </div>
           </td>
         </tr>
       `;
@@ -1677,7 +1681,7 @@ function renderizarUsuarios() {
           <td>${escapar(usuario.papeis.join(", ") || "—")}</td>
           <td><span class="tag ${usuario.admin ? "admin" : ""}">${usuario.admin ? "sim" : "não"}</span></td>
           <td><span class="tag ${usuario.ativo ? "ativo" : "inativo"}">${usuario.ativo ? "ativo" : "inativo"}</span></td>
-          <td>
+          <td class="celula-acoes">
             <div class="acesso-acoes">
               <button type="button" data-acao-usuario="ativo" data-id-usuario="${escapar(usuario.id)}">${usuario.ativo ? "Desativar" : "Ativar"}</button>
               <button type="button" data-acao-usuario="admin" data-id-usuario="${escapar(usuario.id)}">${usuario.admin ? "Remover admin" : "Tornar admin"}</button>
