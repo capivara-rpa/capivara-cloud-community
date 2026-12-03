@@ -28,7 +28,16 @@ from openpyxl import Workbook, load_workbook
 
 from .config import PASTA_DADOS, PASTA_SAIDAS, RAIZ
 from .db import obter_credencial
+from .funcoes import CONECTORES as CONECTORES_FUNCOES
+from .funcoes import TIPOS as TIPOS_FUNCOES
+from .funcoes import executar_funcao
+from .oracle import CONECTOR as CONECTOR_ORACLE
+from .oracle import executar_oracle
+from .pushinpay import CONECTOR as CONECTOR_PUSHINPAY
+from .pushinpay import executar_pushinpay
 from .template import json_ou_texto, obter_caminho, resolver_template, validar_url
+from .totvs import CONECTOR as CONECTOR_TOTVS
+from .totvs import executar_totvs
 
 
 def _campo(
@@ -1878,6 +1887,10 @@ CATALOGO.extend(
         },
     ]
 )
+CATALOGO.append(CONECTOR_ORACLE)
+CATALOGO.append(CONECTOR_TOTVS)
+CATALOGO.append(CONECTOR_PUSHINPAY)
+CATALOGO.extend(CONECTORES_FUNCOES)
 
 CONJUNTOS = {
     "gatilho_manual": "Gatilhos",
@@ -1939,6 +1952,8 @@ CONJUNTOS = {
     "tabela_decisao": "Variáveis",
     "utilidades_br": "Dados",
     "sap_document_ai": "SAP",
+    "oracle_fornecedores": "Oracle",
+    "totvs_fornecedores": "TOTVS",
 }
 
 LOGOS = {
@@ -2019,6 +2034,10 @@ CONJUNTOS_ORDEM = [
     "Produtividade",
     "CRM",
     "SAP",
+    "Oracle",
+    "TOTVS",
+    "Pagamentos",
+    "Funções Capivara",
 ]
 
 for _item in CATALOGO:
@@ -4325,6 +4344,14 @@ def executar(tipo: str, config: dict[str, Any], contexto: dict[str, Any]) -> dic
         return _whatsapp(config)
     if tipo == "sap_document_ai":
         return _sap_document_ai(config)
+    if tipo == "oracle_fornecedores":
+        return executar_oracle(config)
+    if tipo == "totvs_fornecedores":
+        return executar_totvs(config)
+    if tipo == "pushinpay":
+        return executar_pushinpay(config)
+    if tipo in TIPOS_FUNCOES:
+        return executar_funcao(tipo, config)
     if tipo in REST_PERFIS:
         return _api_rest(tipo, config)
     if tipo == "renderizar_template":

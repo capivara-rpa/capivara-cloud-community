@@ -121,6 +121,106 @@ Campos de extração: `campos_cabecalho`, `campos_linha`, `schema_name`,
 vírgula). O arquivo pode vir de um caminho dentro do projeto/pasta de dados ou
 de `arquivo_base64` (com `arquivo_nome`).
 
+## Oracle Fusion — Fornecedores
+
+O conector `oracle_fornecedores` usa a REST API do Oracle Fusion Cloud ERP
+(`/fscmRestApi/resources/11.13.18.05`) para cadastrar e manter fornecedores.
+O campo `dados` aceita os nomes da Oracle (`Supplier`, `AddressLine1`,
+`PaymentTermsId`...) ou apelidos em português (`nome`, `cnpj`, `logradouro`,
+`cidade`, `cep`, `unidade_negocio`, `numero_conta`...). Use
+`{{ ultimo.json.SupplierId }}` para encadear o ID criado no passo anterior.
+
+| Ação | Campos principais | O que faz |
+| --- | --- | --- |
+| `buscar_fornecedores` | `nome` (aceita `%`), `numero`, `cnpj`, `filtro` | Lista fornecedores (`q`) |
+| `obter_fornecedor` | `fornecedor_id`, `expandir` | Dados com `addresses,sites,contacts` |
+| `criar_fornecedor` / `editar_fornecedor` | `dados` (+ `fornecedor_id`) | POST / PATCH em `suppliers` |
+| `inativar_fornecedor` | `fornecedor_id`, `data` | Grava `InactiveDate` (padrão: hoje) |
+| `listar_enderecos` / `criar_endereco` / `editar_endereco` | `fornecedor_id`, `endereco_id`, `dados` | Endereços (`CountryCode` padrão `BR`) |
+| `listar_sites` / `criar_site` / `editar_site` | `fornecedor_id`, `site_id`, `dados` | Sites; criar exige a BU de compras |
+| `atribuir_site` | `fornecedor_id`, `site_id`, `dados` (`unidade_negocio`) | Libera o site para uma BU cliente |
+| `listar_contatos` / `criar_contato` / `editar_contato` | `fornecedor_id`, `contato_id`, `dados` | Contatos |
+| `criar_conta_bancaria` | `party_id`, `dados` (`numero_conta`, `banco_id`, `agencia_id`) | Conta externa com o fornecedor como dono |
+| `vincular_conta` | `party_id`, `conta_id`, `site_id` opcional | Atribui a conta ao beneficiário de pagamento |
+| `requisicao` | `metodo`, `caminho`, `dados` | Qualquer outro recurso relativo à API |
+
+Os campos obrigatórios variam por release e configuração do ambiente — valide
+os fluxos em homologação antes de produção.
+
+## TOTVS — Fornecedores
+
+O conector `totvs_fornecedores` usa a API padrão **Cliente/Fornecedor** da TOTVS
+(`/api/crm/v1/customerVendor`, contrato `CustomerVendor` v2 do repositório
+público `totvs/ttalk-standard-message`): Protheus 12.1.21+ (adapter `mats030`) e
+RM 12.1.29+. O fornecedor é identificado por **código + loja** (`A2_COD`/`A2_LOJA`
+no Protheus), unidos pelo `separador_id` da credencial (padrão `|`).
+
+| Ação | Campos principais | O que faz |
+| --- | --- | --- |
+| `listar_fornecedores` | `pagina`, `por_pagina`, `filtro` (só RM) | GET `customerVendor/Vendor` |
+| `obter_fornecedor` | `codigo`, `loja` | GET do fornecedor |
+| `criar_fornecedor` | `codigo`, `loja`, `dados` | POST com `type="2"` (fornecedor) |
+| `editar_fornecedor` | `codigo`, `loja`, `dados` | PUT só com o que muda |
+| `inativar_fornecedor` / `ativar_fornecedor` | `codigo`, `loja` | `registerSituation` (A2_MSBLQL) |
+| `excluir_fornecedor` | `codigo`, `loja` | DELETE (o ERP recusa se houver movimento) |
+| `atualizar_endereco` | `dados` (`logradouro`, `numero`, `bairro`, `cep`, `cidade_codigo`, `uf`) | Endereço principal |
+| `adicionar_conta_bancaria` | `dados` (`banco`, `agencia`, `conta`, `digito_conta`) | Lê as contas, acrescenta a nova (sem duplicar) e grava |
+| `adicionar_contato` | `dados` (`nome`, `email`, `telefone`, `cargo`) | Acrescenta um contato |
+| `requisicao` | `metodo`, `caminho`, `dados` | Qualquer outra rota REST |
+
+`dados` aceita o JSON da TOTVS (`name`, `address`, `listOfBankingInformation`…)
+ou apelidos em português (`nome`, `nome_fantasia`, `cnpj`, `cpf`,
+`inscricao_estadual`, `logradouro`, `cep`, `cidade_codigo` (IBGE), `uf`, `email`,
+`ddd`, `telefone`). Servidores TOTVS em rede interna exigem
+`CAPIVARA_CLOUD_PERMITIR_REDE_LOCAL=true` (proteção contra SSRF). Os campos
+obrigatórios dependem do dicionário (SX3) de cada cliente — valide em homologação.
+
+## PushinPay (PIX)
+
+O conector `pushinpay` usa a API da PushinPay (gateway PIX; fonte: repositório
+oficial `Pushin-Pay/pushinpay-mcp-server`). Os valores do nó são em **reais**
+(`25,90`) e viram centavos na chamada. Credencial: `{"token": "...", "sandbox": false}`.
+
+| Ação | Campos | O que faz |
+| --- | --- | --- |
+| `criar_cobranca_pix` | `valor`, `descricao`, `webhook_url`, `split` | Cobrança com `qr_code` (copia-e-cola) e `qr_code_base64` — mín. R$ 0,50 |
+| `consultar_transacao` | `id` | Status `created`/`paid`/`canceled` + `pago`; **1 consulta por minuto** por transação (o nó recusa antes disso) |
+| `reembolsar` | `id` | Estorno (até 30 dias; não cancela assinatura) |
+| `sacar_pix` | `valor`, `chave_pix`, `cpf_cnpj_recebedor` | Saque só para chave do **próprio titular** (mín. R$ 1,00) |
+| `consultar_saldo` | — | `amount`/`blocked_balance` + `disponivel_reais`/`bloqueado_reais` |
+| `criar_assinatura` / `listar_assinaturas` / `cancelar_assinatura` | `valor`, `frequencia`, `webhook_url` (obrigatório), `valor_promocional`, `cliente`, `split` | PIX recorrente |
+| `criar_boleto` / `consultar_boleto` / `boletos_por_periodo` / `dados_boleto` / `cancelar_boleto` | `id`, `dados` | Boletos |
+| `obter_conta` / `infracao_da_transacao` / `listar_infracoes` | `id`, `dados` | Conta destino de split e MED |
+| `ler_webhook` | `dados` (= `{{ entrada }}` do gatilho Webhook) | Normaliza o aviso: `pago`, `valor_reais`, pagador, assinatura |
+| `requisicao` | `metodo`, `caminho` (`/api/...`), `dados` | Qualquer outra rota |
+
+Fluxo recomendado: **gatilho Webhook do Cloud** como `webhook_url` da cobrança →
+`ler_webhook` → condição `pago`. Evite consultar em laço (a PushinPay pode bloquear
+a conta). Termos de Uso, item 4.10: informe nos canais de venda que a PushinPay
+atua exclusivamente como processadora de pagamentos.
+
+## Funções Capivara
+
+Cinco nós com as funções puras da biblioteca `capivara-rpa` (cópia em
+`app/capivara/`). Todos usam `acao` + `entrada` (texto, data ou JSON; aceita
+`{{ ultimo.json... }}`) e, conforme a ação, `parametro`, `parametro2`, `campo`,
+`casas`, `formato` e `feriados_extras`. A saída é `{"acao", "resultado"}`; nas
+datas vem também `resultado_br` (`dd/mm/aaaa`).
+
+| Nó | Tipo | Ações |
+| --- | --- | --- |
+| Datas | `capivara_datas` | 43 — hoje/agora, formatar, por extenso, competência, somar dias/meses/anos/horas, diferenças, vencimento, início/fim de mês e semana, feriados nacionais (+ locais), dias úteis, 5º dia útil, duração legível |
+| Números | `capivara_numeros` | 28 — converter `R$ 1.234,56`, formatar número/moeda/%/bytes/compacto, arredondar (comercial/bancário), percentuais, ratear sem perder centavos, juros, parcela Price, soma/média/mediana, por extenso |
+| Variáveis e listas | `capivara_variaveis` | 35 — vazio/padrão, conversões seguras, `obter_valor`/`definir_valor` por caminho `a.b[0].c`, achatar/mesclar/comparar dicts, lotes, deduplicar, agrupar, ordenar, filtrar, somar campo |
+| Texto: extrair e formatar | `capivara_texto` | 32 — extrair CPF/CNPJ/CEP/telefone/e-mail/URL/datas/valores, trecho entre marcadores, remover HTML, campos posicionais, snake/camel case, máscaras LGPD, similaridade |
+| Documentos BR | `capivara_documentos` | 29 — CPF/CNPJ (validar, formatar, gerar), CEP, telefone, e-mail, PIS, placa e Mercosul, RENAVAM, cartão e bandeira, chave NF-e (+ dados), boleto (+ banco, valor e vencimento), tipo de chave Pix, UF por código IBGE |
+
+Exemplo — quinto dia útil do mês do passo anterior:
+
+```json
+{"acao": "enesimo_dia_util_do_mes", "entrada": "{{ ultimo.json.data }}", "parametro": "5"}
+```
+
 ## Lógica
 
 | Tipo | Nome | O que faz |
@@ -222,6 +322,43 @@ para `listar`, `ler`, `baixar_anexos`, `mover` e marcar lido.
 
 `access_token`/`token` também são aceitos. URLs podem ser sobrescritas nos
 campos `token_url` e `api_url` do nó.
+
+### Oracle Fusion
+
+```json
+{
+  "url": "https://seu-ambiente.fa.ocs.oraclecloud.com",
+  "usuario": "usuario.integracao",
+  "senha": "segredo",
+  "versao": "11.13.18.05"
+}
+```
+
+Com OAuth, informe `token` no lugar de `usuario`/`senha`.
+
+### TOTVS (Protheus/RM)
+
+```json
+{
+  "url": "http://servidor-protheus:8080/rest",
+  "usuario": "admin",
+  "senha": "segredo",
+  "autenticacao": "basic",
+  "tenant": "01,01",
+  "separador_id": "|"
+}
+```
+
+`autenticacao: "oauth2"` usa `/api/oauth2/v1/token`; `token` fixo também é aceito.
+`tenant` (empresa,filial) vai no cabeçalho `tenantId`.
+
+### PushinPay
+
+```json
+{ "token": "seu-token-pushinpay", "sandbox": false }
+```
+
+O token pode estar restrito a IPs no painel (erro `401 IP não configurado`).
 
 ### Google Sheets
 
