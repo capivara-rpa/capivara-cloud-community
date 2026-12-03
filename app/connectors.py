@@ -35,6 +35,8 @@ from .oracle import CONECTOR as CONECTOR_ORACLE
 from .oracle import executar_oracle
 from .pushinpay import CONECTOR as CONECTOR_PUSHINPAY
 from .pushinpay import executar_pushinpay
+from .sap_s4 import CONECTOR as CONECTOR_SAP_S4
+from .sap_s4 import executar_sap_s4
 from .template import json_ou_texto, obter_caminho, resolver_template, validar_url
 from .totvs import CONECTOR as CONECTOR_TOTVS
 from .totvs import executar_totvs
@@ -1887,6 +1889,7 @@ CATALOGO.extend(
         },
     ]
 )
+CATALOGO.append(CONECTOR_SAP_S4)
 CATALOGO.append(CONECTOR_ORACLE)
 CATALOGO.append(CONECTOR_TOTVS)
 CATALOGO.append(CONECTOR_PUSHINPAY)
@@ -4348,6 +4351,8 @@ def executar(tipo: str, config: dict[str, Any], contexto: dict[str, Any]) -> dic
         return executar_oracle(config)
     if tipo == "totvs_fornecedores":
         return executar_totvs(config)
+    if tipo == "sap_business_partner":
+        return executar_sap_s4(config)
     if tipo == "pushinpay":
         return executar_pushinpay(config)
     if tipo in TIPOS_FUNCOES:

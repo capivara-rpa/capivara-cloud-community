@@ -150,7 +150,7 @@ def test_catalogo_tem_conjuntos_logos_e_campos_condicionais():
     from app.connectors import CATALOGO
 
     por_tipo = {item["tipo"]: item for item in CATALOGO}
-    assert len(CATALOGO) == 67
+    assert len(CATALOGO) == 68
     assert por_tipo["microsoft_graph_excel"]["conjunto"] == "Microsoft 365"
     assert por_tipo["microsoft_graph_excel"]["logo"].endswith("microsoftexcel.svg")
     assert por_tipo["email"]["logo"].endswith("email.svg")

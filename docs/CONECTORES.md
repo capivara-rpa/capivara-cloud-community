@@ -121,6 +121,29 @@ Campos de extração: `campos_cabecalho`, `campos_linha`, `schema_name`,
 vírgula). O arquivo pode vir de um caminho dentro do projeto/pasta de dados ou
 de `arquivo_base64` (com `arquivo_nome`).
 
+## SAP S/4HANA — Business Partner
+
+O conector `sap_business_partner` usa o serviço OData oficial `API_BUSINESS_PARTNER`
+do S/4HANA para fornecedores e clientes. O token **CSRF** é buscado sozinho (com os
+cookies da mesma sessão) e o mandante vai em `sap-client`. Criar é *deep insert*
+(BP + papéis + CNPJ/CPF + endereço + banco + extensão de fornecedor, tudo ou nada);
+editar é por entidade (PATCH com `If-Match: *`).
+
+| Ação | Campos | O que faz |
+| --- | --- | --- |
+| `buscar_parceiros` | `nome`, `cnpj`, `cpf`, `filtro`, `limite` | Busca por nome (contém) ou CNPJ/CPF (`BR1`/`BR2`) |
+| `obter_parceiro` | `parceiro`, `expandir` | Dados do BP com filhos |
+| `criar_fornecedor` / `criar_cliente` | `dados` | Papéis `FLVN00/FLVN01` ou `FLCU00/FLCU01`; `empresa`/`org_compras` estendem o fornecedor |
+| `editar_parceiro` / `adicionar_papel` | `parceiro`, `dados`, `papel` | Dados gerais e papéis |
+| `bloquear_fornecedor` / `desbloquear_fornecedor` | `parceiro` | Lançamentos e compras |
+| `listar_enderecos` / `adicionar_endereco` / `editar_endereco` | `parceiro`, `endereco_id`, `dados` | Endereços (e-mail e telefone na criação) |
+| `listar_contas_bancarias` / `adicionar_conta_bancaria` / `editar_conta_bancaria` / `remover_conta_bancaria` | `parceiro`, `conta_id`, `dados` | Bancos (id `0001`, `0002`… automático) |
+| `adicionar_imposto` | `parceiro`, `dados` (`tipo`, `numero`) | CNPJ `BR1`, CPF `BR2`, IE `BR3`, IM `BR4` |
+| `requisicao` | `metodo`, `caminho`, `dados` | Qualquer entidade do serviço |
+
+No Brasil, `banco` é a chave do banco do S/4 (banco + agência). Agrupamento, papéis e
+dados de empresa/compras dependem da configuração de cada S/4 — valide em homologação.
+
 ## Oracle Fusion — Fornecedores
 
 O conector `oracle_fornecedores` usa a REST API do Oracle Fusion Cloud ERP
@@ -322,6 +345,15 @@ para `listar`, `ler`, `baixar_anexos`, `mover` e marcar lido.
 
 `access_token`/`token` também são aceitos. URLs podem ser sobrescritas nos
 campos `token_url` e `api_url` do nó.
+
+### SAP S/4HANA
+
+```json
+{ "url": "https://meu-s4.empresa.com", "usuario": "COMM_USER", "senha": "segredo", "mandante": "100" }
+```
+
+Use um usuário de comunicação (Communication Arrangement do `API_BUSINESS_PARTNER`)
+ou `token` OAuth.
 
 ### Oracle Fusion
 

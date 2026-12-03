@@ -36,7 +36,8 @@ credenciais cifradas e execução observável.
   Notion, Airtable, GitHub, Stripe, OpenAI, WhatsApp, variáveis (renderizar,
   validar, mesclar, mapear e tabela de decisão), utilidades Brasil,
   transformações, condição, JSON, espera, log e fim, além de **SAP Document AI**
-  (OAuth, capacidades, clientes, upload e extração de documentos) e **Oracle
+  (OAuth, capacidades, clientes, upload e extração de documentos), **SAP S/4HANA —
+  Business Partner** (fornecedores e clientes com endereço, CNPJ/CPF e banco) e **Oracle
   Fusion — Fornecedores** (fornecedor, endereço, site, contato e conta bancária) e
   **TOTVS — Fornecedores** (Protheus/RM: fornecedor, endereço, conta e contatos).
 - **PushinPay (PIX)**: cobrança com QR Code, consulta, estorno, saque, saldo,
