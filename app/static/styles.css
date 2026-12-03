@@ -2832,3 +2832,26 @@ input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--primaria);
 }
+
+/* Menu lateral: item ativo igual ao da Lagoa (degradê verde, filete e ícone amarelos) */
+.nav-link {
+  border-radius: var(--raio-pequeno);
+  font-family: var(--fonte-titulo);
+  font-size: 14px;
+}
+
+.nav-link.ativo {
+  background: linear-gradient(90deg, rgba(31, 164, 99, 0.55), rgba(31, 164, 99, 0.18));
+  box-shadow: inset 3px 0 0 var(--amarelo);
+  color: #FFFFFF;
+}
+
+.nav-link.ativo .nav-icone {
+  background: var(--amarelo);
+  color: #0E1411;
+}
+
+.nav-icone {
+  height: 28px;
+  width: 28px;
+}
