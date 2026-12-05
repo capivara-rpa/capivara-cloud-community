@@ -3,6 +3,7 @@ WhatsApp, métricas, marca, IA, SaaS e Lagoa."""
 
 from __future__ import annotations
 
+import html
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -286,7 +287,8 @@ def _conferir_link(canal: str, contato: str, assinatura: str) -> None:
 def pagina_descadastro(canal: str = "", c: str = "", t: str = "") -> HTMLResponse:
     _conferir_link(canal, c, t)
     corpo = (
-        f"<p>Você não vai mais receber mensagens de marketing em <strong>{c}</strong>.</p>"
+        "<p>Você não vai mais receber mensagens de marketing em "
+        f"<strong>{html.escape(c)}</strong>.</p>"
         f'<form method="post"><input type="hidden" name="ok" value="1">'
         f'<button type="submit">Confirmar descadastro</button></form>'
     )
@@ -571,3 +573,103 @@ async def evento_lagoa(id_workflow: str, request: Request) -> dict[str, Any]:
         return {"ignorado": f"evento {evento.get('evento')} fora do filtro"}
     execucao = _rodar(workflow, evento, gatilho="lagoa")
     return {"execucao_id": execucao["id"], "status": execucao["status"]}
+
+
+# ------------------------------------------------------------------- C4+ eventos e conexão de lojas
+
+
+@rotas.post(
+    "/api/lojas/eventos/{plataforma}/{id_workflow}/{chave}",
+    tags=["Lojas"],
+    summary="Aviso (webhook) de uma loja",
+)
+async def evento_loja(
+    plataforma: str, id_workflow: str, chave: str, request: Request
+) -> dict[str, Any]:
+    from . import lojas_gatilhos
+
+    corpo = await request.body()
+    try:
+        return lojas_gatilhos.receber(
+            plataforma,
+            id_workflow,
+            chave,
+            corpo,
+            dict(request.headers),
+            lojas_gatilhos.consulta_simples(request.url.query),
+        )
+    except lojas_gatilhos.AvisoRecusado as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@rotas.get("/api/lojas/url/{id_workflow}", tags=["Lojas"], summary="Endereço do webhook do fluxo")
+def url_evento_loja(
+    id_workflow: str,
+    plataforma: str = "nuvemshop",
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.ver")),
+) -> dict[str, Any]:
+    from . import lojas_gatilhos, oauth_lojas
+
+    _workflow(id_workflow, usuario)
+    if plataforma not in lojas_gatilhos.PLATAFORMAS:
+        raise HTTPException(status_code=400, detail="Plataforma desconhecida.")
+    return {
+        "url": lojas_gatilhos.url_do_fluxo(id_workflow, plataforma),
+        "eventos_sugeridos": lojas_gatilhos.EVENTOS_SUGERIDOS.get(plataforma, ""),
+        "assinada": plataforma in lojas_gatilhos.ASSINADAS,
+        "registro_pela_api": plataforma in {"nuvemshop", "shopify", "vtex"},
+        "conexao_guiada": plataforma in oauth_lojas.PROVEDORES,
+    }
+
+
+@rotas.post(
+    "/api/lojas/registrar/{id_workflow}",
+    tags=["Lojas"],
+    summary="Cadastra o webhook na loja (Nuvemshop, Shopify, VTEX)",
+)
+def registrar_webhook_loja(
+    id_workflow: str, usuario: dict[str, Any] = Depends(acesso.exigir("workflows.gerir"))
+) -> dict[str, Any]:
+    from . import lojas_gatilhos
+
+    _workflow(id_workflow, usuario)
+    try:
+        return lojas_gatilhos.registrar_na_loja(id_workflow)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@rotas.get("/api/oauth/{plataforma}/iniciar", tags=["Lojas"], summary="Link para conectar a loja")
+def oauth_iniciar(
+    plataforma: str,
+    credencial: str,
+    _: dict[str, Any] = Depends(acesso.exigir("credenciais.gerir")),
+) -> dict[str, Any]:
+    from . import oauth_lojas
+
+    try:
+        return {
+            "url": oauth_lojas.iniciar(plataforma, credencial),
+            "retorno": oauth_lojas.url_retorno(plataforma),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@rotas.get("/api/oauth/{plataforma}/retorno", include_in_schema=False)
+def oauth_retorno(plataforma: str, request: Request) -> HTMLResponse:
+    from . import lojas_gatilhos, oauth_lojas
+
+    consulta = lojas_gatilhos.consulta_simples(request.url.query)
+    try:
+        credencial = oauth_lojas.concluir(plataforma, consulta)
+        corpo = (
+            f"<p>A credencial <strong>{html.escape(credencial)}</strong> está conectada. "
+            "Pode fechar esta janela e voltar ao Capivara Cloud.</p>"
+        )
+        return HTMLResponse(_PAGINA.format(titulo="Loja conectada ✓", corpo=corpo))
+    except ValueError as exc:
+        return HTMLResponse(
+            _PAGINA.format(titulo="Não deu para conectar", corpo=f"<p>{html.escape(str(exc))}</p>"),
+            status_code=400,
+        )

@@ -3411,3 +3411,7 @@ input[type="radio"] {
 .sidebar-nav::-webkit-scrollbar { width: 6px; }
 .sidebar-nav::-webkit-scrollbar-track { background: transparent; }
 .sidebar-nav::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
+.caixa-webhook-loja { display: grid; gap: 8px; margin-top: 12px; padding: 12px; border: 1px dashed var(--card-borda); border-radius: 10px; }
+.caixa-webhook-loja .url-webhook { display: block; font-size: 11px; word-break: break-all; padding: 8px; border-radius: 8px; background: var(--bg); }
+.credencial-item button.acao { width: auto; height: auto; font-size: 12px; padding: 6px 12px; border: 1px solid var(--card-borda); border-radius: 999px; color: var(--primaria-escura, #127a48); background: var(--card); white-space: nowrap; }
+.credencial-item button.acao:hover { border-color: var(--primaria); }

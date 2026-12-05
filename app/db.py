@@ -313,6 +313,13 @@ CREATE TABLE IF NOT EXISTS cobrancas (
     UNIQUE (empresa_id, referencia)
 );
 
+CREATE TABLE IF NOT EXISTS eventos_loja (
+    entrega TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    recebido_em TEXT NOT NULL,
+    PRIMARY KEY (entrega, workflow_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_esperas_retomar ON esperas(status, retomar_em);
 CREATE INDEX IF NOT EXISTS idx_envios_workflow ON envios(workflow_id, criado_em);
 CREATE INDEX IF NOT EXISTS idx_envios_provedor ON envios(provedor_id);
@@ -796,6 +803,16 @@ def obter_credencial(nome: str, *, mascarar_dados: bool = True) -> dict[str, Any
         "atualizado_em": linha["atualizado_em"],
         "empresa_id": _coluna(linha, "empresa_id", None),
     }
+
+
+def atualizar_dados_credencial(nome: str, dados: dict[str, Any]) -> bool:
+    """Grava novos dados (cifrados) numa credencial existente, ex.: tokens do OAuth."""
+    with conectar() as conn:
+        cursor = conn.execute(
+            "UPDATE credenciais SET dados = ?, atualizado_em = ? WHERE nome = ?",
+            (cifrar(dados), agora(), nome),
+        )
+    return cursor.rowcount > 0
 
 
 def apagar_credencial(id_credencial: str, empresa_id: str | None = None) -> bool:

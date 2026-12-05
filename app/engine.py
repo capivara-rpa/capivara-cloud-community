@@ -40,6 +40,7 @@ TIPOS_SEGUROS = (
         "gatilho_webhook",
         "gatilho_whatsapp",
         "gatilho_lagoa",
+        "gatilho_loja",
         "condicao",
         "escolher",
         "para_cada",

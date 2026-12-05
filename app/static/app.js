@@ -797,6 +797,7 @@ function campoVisivel(campo, config) {
 }
 
 function campoControlaOutros(conector, nome) {
+  if (conector.tipo === "gatilho_loja" && nome === "plataforma") return true;
   return (conector.campos || []).some(
     (campo) => campo.mostrar_se && Object.prototype.hasOwnProperty.call(campo.mostrar_se, nome),
   );
@@ -828,6 +829,7 @@ function renderizarInspetor(no, conector) {
     </div>
     ${campos || '<p class="ajuda">Este nó não tem configuração.</p>'}
     ${conector.tipo === "email" && (config.acao || "enviar") === "enviar" ? '<button class="botao-secundario" id="btn-previa-email" type="button">👁 Pré-visualizar e-mail</button>' : ""}
+    ${conector.tipo === "gatilho_loja" ? '<div class="caixa-webhook-loja" id="webhook-loja"><p class="ajuda">Salve o fluxo para ver o endereço do webhook.</p></div>' : ""}
     <div class="inspetor-acoes">
       <button class="botao-perigo" id="btn-remover-no" type="button">Remover nó</button>
     </div>
@@ -851,6 +853,7 @@ function renderizarInspetor(no, conector) {
   preencherSugestoesBanco(no.id, conector);
 
   document.getElementById("btn-previa-email")?.addEventListener("click", () => abrirPreviaEmail(no.id));
+  if (conector.tipo === "gatilho_loja") mostrarWebhookLoja(config.plataforma || "nuvemshop");
   document.getElementById("btn-remover-no").addEventListener("click", () => {
     if (!window.confirm("Remover este nó do fluxo?")) return;
     estado.editor.removeNodeId(no.id);
@@ -903,7 +906,7 @@ function renderizarCampo(campo, config) {
 }
 
 function renderizarCredencialNoCampo(campo, conector, config) {
-  const tipo = conector.credencial_tipo || "";
+  const tipo = conector.credencial_tipo || config.plataforma || "";
   const atual = config[campo.nome] || "";
   const opcoes = estado.credenciais.filter((credencial) => credencial.tipo === tipo);
   const htmlOpcoes = opcoes
@@ -1095,6 +1098,7 @@ function renderizarListaCredenciais() {
             <small>${escapar(credencial.tipo)} · ${escapar(credencial.id)}</small>
             <code>${escapar(JSON.stringify(credencial.dados))}</code>
           </div>
+          ${TIPOS_OAUTH.includes(credencial.tipo) && pode("credenciais.gerir") ? `<button type="button" class="acao" data-conectar-cred="${escapar(credencial.nome)}" data-tipo="${escapar(credencial.tipo)}">${credencial.dados?.access_token ? "Reconectar" : "Conectar loja"}</button>` : ""}
           <button type="button" data-remover-cred="${escapar(credencial.id)}" title="Remover credencial">×</button>
         </div>
       `,
@@ -3087,3 +3091,52 @@ async function mudarPlanoEmpresa(empresaId, planoId) {
     toast(erro.message, "erro");
   }
 }
+
+
+// ====================================================================== lojas: webhook e conexão guiada
+const TIPOS_OAUTH = ["nuvemshop", "shopify", "mercado_pago", "bling", "melhor_envio"];
+
+async function mostrarWebhookLoja(plataforma) {
+  const caixa = document.getElementById("webhook-loja");
+  if (!caixa || !estado.workflowAtual?.id) return;
+  try {
+    const info = await api(`/api/lojas/url/${estado.workflowAtual.id}?plataforma=${encodeURIComponent(plataforma)}`);
+    caixa.innerHTML = `
+      <label>Endereço do webhook</label>
+      <code class="url-webhook">${escapar(info.url)}</code>
+      <div class="barra-acoes">
+        <button class="botao-secundario" type="button" id="btn-copiar-webhook">Copiar</button>
+        ${info.registro_pela_api ? '<button class="botao-secundario" type="button" id="btn-registrar-webhook">Registrar na loja</button>' : ""}
+      </div>
+      <p class="ajuda">${info.registro_pela_api ? "Registrar na loja cadastra o webhook pela API (precisa da loja conectada)." : "Cadastre este endereço no painel do app da plataforma."}
+      ${info.assinada ? " A assinatura de cada aviso é conferida com o segredo da credencial." : " Esta plataforma não assina os avisos: o endereço é secreto, não compartilhe."}
+      Eventos comuns: <code>${escapar(info.eventos_sugeridos)}</code>.</p>`;
+    document.getElementById("btn-copiar-webhook").addEventListener("click", async () => {
+      await navigator.clipboard.writeText(info.url);
+      toast("Endereço copiado.");
+    });
+    document.getElementById("btn-registrar-webhook")?.addEventListener("click", async () => {
+      try {
+        await salvarWorkflow(true);
+        const r = await api(`/api/lojas/registrar/${estado.workflowAtual.id}`, { method: "POST" });
+        toast(r.ok ? "Webhook registrado na loja." : `A loja respondeu: ${r.criados.map((c) => `${c.evento} ${c.status}`).join(", ")}`, r.ok ? "ok" : "erro");
+      } catch (erro) {
+        toast(erro.message, "erro");
+      }
+    });
+  } catch (erro) {
+    caixa.innerHTML = `<p class="ajuda">${escapar(erro.message)}</p>`;
+  }
+}
+
+document.addEventListener("click", async (evento) => {
+  const botao = evento.target.closest("[data-conectar-cred]");
+  if (!botao) return;
+  try {
+    const r = await api(`/api/oauth/${botao.dataset.tipo}/iniciar?credencial=${encodeURIComponent(botao.dataset.conectarCred)}`);
+    window.open(r.url, "_blank", "noopener");
+    toast(`Autorize na loja. Cadastre no app da plataforma o retorno: ${r.retorno}`);
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+});

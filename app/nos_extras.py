@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import lagoa, lojas, marketing
+from . import lagoa, lojas, lojas_gatilhos, marketing
 
 
 def _campo(nome: str, rotulo: str, tipo: str = "text", **extras: Any) -> dict[str, Any]:
@@ -232,6 +232,42 @@ CONECTORES: list[dict[str, Any]] = [
         categoria="Gatilhos",
     ),
     _no(
+        "gatilho_loja",
+        "Evento da loja",
+        "Gatilhos",
+        "🛒",
+        "#1FA463",
+        "Roda quando a loja avisa: pedido criado, pago, enviado, entregue... Copie o endereço do "
+        "webhook no painel do nó e cadastre na loja (ou use 'Registrar na loja').",
+        [
+            _campo(
+                "plataforma",
+                "Plataforma",
+                "select",
+                opcoes=list(lojas_gatilhos.PLATAFORMAS),
+                padrao="nuvemshop",
+            ),
+            _campo(
+                "credencial",
+                "Credencial da loja",
+                "credencial",
+                ajuda="Precisa do client_secret do app (no Mercado Pago, segredo_webhook) para "
+                "conferir a assinatura. Tiny, VTEX e Mercado Livre não assinam.",
+            ),
+            _campo(
+                "eventos",
+                "Só estes eventos (vazio = todos)",
+                placeholder="order/paid, order/fulfilled",
+                ajuda="Nuvemshop: order/paid · Shopify: orders/paid · Bling: order.created · "
+                "Melhor Envio: order.posted · Mercado Pago: payment.updated · VTEX: "
+                "payment-approved · Tiny: atualizacao_situacao_pedido.",
+            ),
+        ],
+        entradas=0,
+        logo="webhook",
+        categoria="Gatilhos",
+    ),
+    _no(
         "lagoa",
         "Lagoa (robôs)",
         "Capivara",
@@ -333,7 +369,7 @@ def _contato(valor: Any) -> str:
 def executar(
     tipo: str, config: dict[str, Any], contexto: dict[str, Any], credencial: Any
 ) -> dict[str, Any]:
-    if tipo in {"gatilho_whatsapp", "gatilho_lagoa"}:
+    if tipo in {"gatilho_whatsapp", "gatilho_lagoa", "gatilho_loja"}:
         return {"gatilho": tipo, "entrada": contexto.get("entrada", {})}
     if tipo == "escolher":
         valor = str(config.get("valor") if config.get("valor") is not None else "").strip().lower()
@@ -372,5 +408,11 @@ def executar(
     if tipo == "lagoa":
         return lagoa.executar_lagoa(config, credencial(config.get("credencial")))
     if tipo in lojas.TIPOS:
-        return lojas.executar_loja(tipo, config, credencial(config.get("credencial")))
+        from . import oauth_lojas
+
+        nome = str(config.get("credencial") or "")
+        dados = credencial(nome)
+        if nome and dados:
+            dados = oauth_lojas.renovar_se_preciso(nome, tipo, dados)
+        return lojas.executar_loja(tipo, config, dados)
     raise ValueError(f"Tipo de nó desconhecido: {tipo}")
