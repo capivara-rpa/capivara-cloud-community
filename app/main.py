@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import acesso, agendador, bancos, db, gatilhos, intencao, modelos_prontos
+from . import acesso, agendador, bancos, db, gatilhos, intencao, modelos_prontos, saas
 from .acesso import PERMISSOES
 from .config import (
     COOKIE_SESSAO,
@@ -89,6 +89,10 @@ app.add_middleware(
 
 app.mount("/static", StaticFiles(directory=PASTA_ESTATICOS), name="static")
 
+from .rotas_extras import rotas as _rotas_extras  # noqa: E402
+
+app.include_router(_rotas_extras)
+
 DEP_USUARIOS = Depends(acesso.exigir("usuarios.gerir"))
 DEP_AUDITORIA = Depends(acesso.exigir("auditoria.ver"))
 
@@ -101,6 +105,19 @@ def _validar_permissoes(permissoes: list[str]) -> list[str]:
             detail=f"Permissões desconhecidas: {', '.join(invalidas)}.",
         )
     return permissoes
+
+
+def empresa_do_usuario(usuario: dict[str, Any]) -> str | None:
+    """Empresa que limita o que o usuário vê (só no modo SaaS; operador = sem empresa)."""
+    return usuario.get("empresa_id") if saas.ativo() else None
+
+
+def workflow_do_usuario(id_workflow: str, usuario: dict[str, Any]) -> dict[str, Any]:
+    workflow = db.obter_workflow(id_workflow)
+    empresa = empresa_do_usuario(usuario)
+    if not workflow or (empresa and workflow.get("empresa_id") != empresa):
+        raise HTTPException(status_code=404, detail="Fluxo não encontrado.")
+    return workflow
 
 
 def _auditar(
@@ -224,6 +241,10 @@ def criar_usuario(
         raise HTTPException(
             status_code=400, detail=f"Papéis desconhecidos: {', '.join(invalidos)}."
         )
+    try:
+        saas.verificar_limite_usuarios(entrada.empresa_id)
+    except saas.LimitePlano as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
     try:
         criado = db.criar_usuario(
             entrada.nome,
@@ -453,10 +474,11 @@ def estatisticas() -> dict[str, Any]:
     "/api/workflows",
     tags=["Workflows"],
     summary="Lista fluxos",
-    dependencies=[Depends(acesso.exigir("workflows.ver"))],
 )
-def listar_workflows() -> list[dict[str, Any]]:
-    return db.listar_workflows()
+def listar_workflows(
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.ver")),
+) -> list[dict[str, Any]]:
+    return db.listar_workflows(empresa_do_usuario(usuario))
 
 
 @app.post(
@@ -464,39 +486,52 @@ def listar_workflows() -> list[dict[str, Any]]:
     tags=["Workflows"],
     summary="Cria fluxo",
     status_code=201,
-    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
 )
-def criar_workflow(entrada: WorkflowEntrada) -> dict[str, Any]:
+def criar_workflow(
+    entrada: WorkflowEntrada,
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.gerir")),
+) -> dict[str, Any]:
     grafo = entrada.grafo or grafo_novo()
-    return db.criar_workflow(entrada.nome, entrada.descricao, grafo, entrada.ativo)
+    empresa = empresa_do_usuario(usuario)
+    try:
+        saas.verificar_limite_fluxos(empresa)
+    except saas.LimitePlano as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+    return db.criar_workflow(
+        entrada.nome, entrada.descricao, grafo, entrada.ativo,
+        empresa_id=empresa, autor=usuario.get("email"),
+    )
 
 
 @app.get(
     "/api/workflows/{id_workflow}",
     tags=["Workflows"],
     summary="Detalha fluxo",
-    dependencies=[Depends(acesso.exigir("workflows.ver"))],
 )
-def obter_workflow(id_workflow: str) -> dict[str, Any]:
-    workflow = db.obter_workflow(id_workflow)
-    if not workflow:
-        raise HTTPException(status_code=404, detail="Fluxo não encontrado.")
-    return workflow
+def obter_workflow(
+    id_workflow: str, usuario: dict[str, Any] = Depends(acesso.exigir("workflows.ver"))
+) -> dict[str, Any]:
+    return workflow_do_usuario(id_workflow, usuario)
 
 
 @app.put(
     "/api/workflows/{id_workflow}",
     tags=["Workflows"],
     summary="Atualiza fluxo",
-    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
 )
-def atualizar_workflow(id_workflow: str, entrada: WorkflowAtualizacao) -> dict[str, Any]:
+def atualizar_workflow(
+    id_workflow: str,
+    entrada: WorkflowAtualizacao,
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.gerir")),
+) -> dict[str, Any]:
+    workflow_do_usuario(id_workflow, usuario)
     workflow = db.atualizar_workflow(
         id_workflow,
         nome=entrada.nome,
         descricao=entrada.descricao,
         grafo=entrada.grafo,
         ativo=entrada.ativo,
+        autor=usuario.get("email"),
     )
     if not workflow:
         raise HTTPException(status_code=404, detail="Fluxo não encontrado.")
@@ -507,9 +542,11 @@ def atualizar_workflow(id_workflow: str, entrada: WorkflowAtualizacao) -> dict[s
     "/api/workflows/{id_workflow}",
     tags=["Workflows"],
     summary="Remove fluxo",
-    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
 )
-def apagar_workflow(id_workflow: str) -> dict[str, Any]:
+def apagar_workflow(
+    id_workflow: str, usuario: dict[str, Any] = Depends(acesso.exigir("workflows.gerir"))
+) -> dict[str, Any]:
+    workflow_do_usuario(id_workflow, usuario)
     if not db.apagar_workflow(id_workflow):
         raise HTTPException(status_code=404, detail="Fluxo não encontrado.")
     return {"removido": True, "id": id_workflow}
@@ -519,12 +556,13 @@ def apagar_workflow(id_workflow: str) -> dict[str, Any]:
     "/api/workflows/{id_workflow}/executar",
     tags=["Workflows"],
     summary="Executa fluxo manualmente",
-    dependencies=[Depends(acesso.exigir("workflows.executar"))],
 )
-def executar(id_workflow: str, corpo: ExecucaoEntrada | None = None) -> dict[str, Any]:
-    workflow = db.obter_workflow(id_workflow)
-    if not workflow:
-        raise HTTPException(status_code=404, detail="Fluxo não encontrado.")
+def executar(
+    id_workflow: str,
+    corpo: ExecucaoEntrada | None = None,
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.executar")),
+) -> dict[str, Any]:
+    workflow = workflow_do_usuario(id_workflow, usuario)
     entrada = corpo.entrada if corpo else {}
     try:
         return executar_workflow(workflow, entrada=entrada, gatilho="manual")
@@ -554,23 +592,25 @@ def webhook(
     "/api/execucoes",
     tags=["Execuções"],
     summary="Lista execuções",
-    dependencies=[Depends(acesso.exigir("execucoes.ver"))],
 )
 def listar_execucoes(
     limite: int = Query(default=50, ge=1, le=200),
+    usuario: dict[str, Any] = Depends(acesso.exigir("execucoes.ver")),
 ) -> list[dict[str, Any]]:
-    return db.listar_execucoes(limite)
+    return db.listar_execucoes(limite, empresa_do_usuario(usuario))
 
 
 @app.get(
     "/api/execucoes/{id_execucao}",
     tags=["Execuções"],
     summary="Detalha execução",
-    dependencies=[Depends(acesso.exigir("execucoes.ver"))],
 )
-def obter_execucao(id_execucao: str) -> dict[str, Any]:
+def obter_execucao(
+    id_execucao: str, usuario: dict[str, Any] = Depends(acesso.exigir("execucoes.ver"))
+) -> dict[str, Any]:
     execucao = db.obter_execucao(id_execucao)
-    if not execucao:
+    empresa = empresa_do_usuario(usuario)
+    if not execucao or (empresa and execucao.get("empresa_id") != empresa):
         raise HTTPException(status_code=404, detail="Execução não encontrada.")
     return execucao
 
@@ -579,10 +619,11 @@ def obter_execucao(id_execucao: str) -> dict[str, Any]:
     "/api/credenciais",
     tags=["Credenciais"],
     summary="Lista credenciais mascaradas",
-    dependencies=[Depends(acesso.exigir("credenciais.ver"))],
 )
-def listar_credenciais() -> list[dict[str, Any]]:
-    return db.listar_credenciais()
+def listar_credenciais(
+    usuario: dict[str, Any] = Depends(acesso.exigir("credenciais.ver")),
+) -> list[dict[str, Any]]:
+    return db.listar_credenciais(empresa_do_usuario(usuario))
 
 
 @app.post(
@@ -590,11 +631,15 @@ def listar_credenciais() -> list[dict[str, Any]]:
     tags=["Credenciais"],
     summary="Cria credencial cifrada",
     status_code=201,
-    dependencies=[Depends(acesso.exigir("credenciais.gerir"))],
 )
-def criar_credencial(entrada: CredencialEntrada) -> dict[str, Any]:
+def criar_credencial(
+    entrada: CredencialEntrada,
+    usuario: dict[str, Any] = Depends(acesso.exigir("credenciais.gerir")),
+) -> dict[str, Any]:
     try:
-        return db.criar_credencial(entrada.nome, entrada.tipo, entrada.dados)
+        return db.criar_credencial(
+            entrada.nome, entrada.tipo, entrada.dados, empresa_id=empresa_do_usuario(usuario)
+        )
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=409, detail="Já existe uma credencial com esse nome."
@@ -605,10 +650,11 @@ def criar_credencial(entrada: CredencialEntrada) -> dict[str, Any]:
     "/api/credenciais/{id_credencial}",
     tags=["Credenciais"],
     summary="Remove credencial",
-    dependencies=[Depends(acesso.exigir("credenciais.gerir"))],
 )
-def apagar_credencial(id_credencial: str) -> dict[str, Any]:
-    if not db.apagar_credencial(id_credencial):
+def apagar_credencial(
+    id_credencial: str, usuario: dict[str, Any] = Depends(acesso.exigir("credenciais.gerir"))
+) -> dict[str, Any]:
+    if not db.apagar_credencial(id_credencial, empresa_do_usuario(usuario)):
         raise HTTPException(status_code=404, detail="Credencial não encontrada.")
     return {"removido": True, "id": id_credencial}
 
@@ -957,11 +1003,25 @@ def criar_banco_exemplo() -> dict[str, Any]:
     tags=["Modelos"],
     summary="Cria um fluxo (pausado) a partir do modelo",
     status_code=201,
-    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
 )
-def usar_modelo(id_modelo: str, entrada: ModeloUso) -> dict[str, Any]:
+def usar_modelo(
+    id_modelo: str,
+    entrada: ModeloUso,
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.gerir")),
+) -> dict[str, Any]:
+    empresa = empresa_do_usuario(usuario)
     try:
-        return modelos_prontos.usar(id_modelo, entrada.parametros, entrada.nome)
+        saas.verificar_limite_fluxos(empresa)
+    except saas.LimitePlano as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+    try:
+        return modelos_prontos.usar(
+            id_modelo,
+            entrada.parametros,
+            entrada.nome,
+            empresa_id=empresa,
+            autor=usuario.get("email"),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Modelo não encontrado.") from exc
     except ValueError as exc:

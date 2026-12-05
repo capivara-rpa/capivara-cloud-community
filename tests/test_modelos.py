@@ -56,7 +56,7 @@ def test_whatsapp_envia_template_aprovado_pela_cloud_api(whatsapp):
         },
         {"entrada": {"telefone": "(11) 98888-7777", "nome": "Ana", "id": 42}},
     )
-    assert saida == {
+    assert saida.pop("envio_id") and saida == {
         "enviado": True,
         "id": "wamid.1",
         "status": "accepted",
@@ -176,7 +176,7 @@ def test_modelos_funcionam_ponta_a_ponta_no_banco_de_exemplo(whatsapp, monkeypat
             db.criar_credencial(nome, tipo, {"x": "y"})
     enviados = []
     monkeypatch.setattr(
-        connectors, "_email_enviar", lambda c: enviados.append(("email", c)) or {"ok": 1}
+        connectors, "_email_enviar", lambda c, *_resto: enviados.append(("email", c)) or {"ok": 1}
     )
     monkeypatch.setattr(connectors, "_teams", lambda c: enviados.append(("teams", c)) or {"ok": 1})
     monkeypatch.setattr(

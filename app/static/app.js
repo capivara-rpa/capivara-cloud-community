@@ -50,6 +50,9 @@ const PERMISSAO_POR_VIEW = {
   credenciais: "credenciais.ver",
   api: null,
   acessos: "usuarios.gerir",
+  jornadas: "jornadas.gerir",
+  marketing: "metricas.ver",
+  plano: "painel.ver",
 };
 
 const TITULOS = {
@@ -62,6 +65,9 @@ const TITULOS = {
   credenciais: ["Credenciais", "Segredos cifrados em repouso com Fernet."],
   api: ["API / Swagger", "Integre por HTTP, webhook ou OpenAPI."],
   acessos: ["Acessos", "Usuários, papéis, permissões e auditoria."],
+  jornadas: ["Jornadas", "Contatos esperando o próximo passo: lembretes, sequências e reativação."],
+  marketing: ["Marketing", "Métricas, marca do e-mail, descadastros (LGPD), WhatsApp e IA."],
+  plano: ["Plano", "Seu plano, uso do mês e cobranças."],
 };
 
 document.addEventListener("DOMContentLoaded", iniciar);
@@ -71,6 +77,7 @@ async function iniciar() {
   configurarTema();
   configurarNavegacao();
   configurarEventos();
+  configurarExtras();
   inicializarDrawflow();
 
   await carregarEu();
@@ -80,6 +87,7 @@ async function iniciar() {
   }
 
   await carregarTudo();
+  carregarRecursosExtras();
   const hash = window.location.hash.replace("#", "");
   trocarView(TITULOS[hash] ? hash : "dashboard", false);
 
@@ -154,6 +162,9 @@ function trocarView(view, atualizarHash = true) {
   if (view === "credenciais") renderizarCredenciais();
   if (view === "api") renderizarEndpoints();
   if (view === "acessos") carregarAcessos();
+  if (view === "jornadas") carregarJornadas();
+  if (view === "marketing") carregarMarketing();
+  if (view === "plano") carregarPlano();
 }
 
 async function carregarTudo() {
@@ -288,12 +299,16 @@ function formatarDuracao(ms) {
 function classeStatus(status) {
   if (status === "concluido") return "concluido";
   if (status === "erro") return "erro";
+  if (status === "aguardando") return "aguardando";
+  if (status === "cancelado") return "cancelado";
   return "executando";
 }
 
 function rotuloStatus(status) {
   if (status === "concluido") return "concluído";
   if (status === "erro") return "erro";
+  if (status === "aguardando") return "aguardando (jornada)";
+  if (status === "cancelado") return "cancelado";
   return "executando";
 }
 
@@ -398,6 +413,8 @@ function atualizarStatusWorkflow() {
   }
   document.getElementById("btn-salvar").disabled = !temFluxo || !pode("workflows.gerir");
   document.getElementById("btn-executar").disabled = !temFluxo || !pode("workflows.executar");
+  document.getElementById("btn-simular").disabled = !temFluxo || !pode("workflows.executar");
+  document.getElementById("btn-versoes").disabled = !temFluxo;
   document.getElementById("btn-excluir").disabled = !temFluxo || !pode("workflows.gerir");
 }
 
@@ -810,6 +827,7 @@ function renderizarInspetor(no, conector) {
       ${docs}
     </div>
     ${campos || '<p class="ajuda">Este nó não tem configuração.</p>'}
+    ${conector.tipo === "email" && (config.acao || "enviar") === "enviar" ? '<button class="botao-secundario" id="btn-previa-email" type="button">👁 Pré-visualizar e-mail</button>' : ""}
     <div class="inspetor-acoes">
       <button class="botao-perigo" id="btn-remover-no" type="button">Remover nó</button>
     </div>
@@ -832,6 +850,7 @@ function renderizarInspetor(no, conector) {
   });
   preencherSugestoesBanco(no.id, conector);
 
+  document.getElementById("btn-previa-email")?.addEventListener("click", () => abrirPreviaEmail(no.id));
   document.getElementById("btn-remover-no").addEventListener("click", () => {
     if (!window.confirm("Remover este nó do fluxo?")) return;
     estado.editor.removeNodeId(no.id);
@@ -866,11 +885,20 @@ function renderizarCampo(campo, config) {
     return `<div class="campo"><label for="${id}">${escapar(campo.rotulo)}${obrigatorio}</label><input type="text" ${base} list="${lista}" autocomplete="off" value="${escapar(valorTexto(valor))}" placeholder="${escapar(campo.placeholder)}"><datalist id="${lista}"></datalist>${ajuda}</div>`;
   }
 
+  if (campo.tipo === "workflow") {
+    const atual = estado.workflowAtual?.id;
+    const opcoes = estado.workflows
+      .filter((fluxo) => fluxo.id !== atual)
+      .map((fluxo) => `<option value="${escapar(fluxo.id)}" ${String(valor) === fluxo.id ? "selected" : ""}>${escapar(fluxo.nome)}</option>`)
+      .join("");
+    return `<div class="campo"><label for="${id}">${escapar(campo.rotulo)}${obrigatorio}</label><select ${base}><option value="">— escolha o fluxo —</option>${opcoes}</select>${ajuda}</div>`;
+  }
+
   if (campo.tipo === "checkbox") {
     return `<div class="campo campo-check"><input type="checkbox" ${base} ${valor ? "checked" : ""}><label for="${id}">${escapar(campo.rotulo)}${obrigatorio}</label>${ajuda}</div>`;
   }
 
-  const tipoHtml = campo.tipo === "senha" ? "password" : campo.tipo === "number" ? "number" : campo.tipo === "url" ? "url" : campo.tipo === "email" ? "email" : "text";
+  const tipoHtml = campo.tipo === "senha" || campo.tipo === "password" ? "password" : campo.tipo === "number" ? "number" : campo.tipo === "url" ? "url" : campo.tipo === "email" ? "email" : "text";
   return `<div class="campo"><label for="${id}">${escapar(campo.rotulo)}${obrigatorio}</label><input type="${tipoHtml}" ${base} value="${escapar(valorTexto(valor))}" placeholder="${escapar(campo.placeholder)}">${ajuda}</div>`;
 }
 
@@ -965,10 +993,10 @@ function renderizarExecucoes() {
         <tr>
           <td><span class="status status-${classeStatus(execucao.status)}">${escapar(rotuloStatus(execucao.status))}</span></td>
           <td><strong>${escapar(execucao.workflow_nome)}</strong><br><small class="mono">${escapar(execucao.id)}</small></td>
-          <td><span class="tag">${escapar(execucao.gatilho)}</span></td>
+          <td><span class="tag">${escapar(execucao.gatilho)}</span>${execucao.reprocessada_de ? ' <span class="tag">reprocessada</span>' : ""}</td>
           <td class="mono">${escapar(formatarData(execucao.inicio))}</td>
           <td class="mono">${escapar(formatarDuracao(execucao.duracao_ms))}</td>
-          <td class="celula-acoes"><button class="acao" type="button" data-execucao="${escapar(execucao.id)}">Detalhes</button></td>
+          <td class="celula-acoes">${execucao.status === "erro" && !execucao.simulacao && pode("workflows.executar") ? `<button class="acao" type="button" data-reprocessar="${escapar(execucao.id)}">↻ Reprocessar</button>` : ""}<button class="acao" type="button" data-execucao="${escapar(execucao.id)}">Detalhes</button></td>
         </tr>
       `,
     )
@@ -2565,3 +2593,497 @@ window.soltarNo = function soltarNo(evento) {
   const y = (evento.clientY - area.top) / estado.editor.zoom;
   adicionarNo(tipo, x, y);
 };
+
+// ====================================================================== pacote janeiro/2027
+// Simulação, versões, reprocessamento, jornadas, marketing (métricas, marca, LGPD,
+// WhatsApp, IA) e plano do SaaS.
+
+function moeda(valor) {
+  return Number(valor || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function percentual(valor) {
+  return valor === null || valor === undefined ? "—" : `${String(valor).replace(".", ",")}%`;
+}
+
+function linhaVazia(colunas, texto) {
+  return `<tr><td colspan="${colunas}"><p class="vazio">${escapar(texto)}</p></td></tr>`;
+}
+
+function configurarExtras() {
+  document.getElementById("btn-simular").addEventListener("click", simularWorkflow);
+  document.getElementById("btn-versoes").addEventListener("click", abrirVersoes);
+  document.getElementById("btn-reprocessar-erros").addEventListener("click", reprocessarErros);
+  document.getElementById("btn-atualizar-jornadas").addEventListener("click", carregarJornadas);
+  document.getElementById("btn-descreva-ia").addEventListener("click", descreverComIA);
+  document.querySelectorAll("[data-fechar-dialog]").forEach((botao) =>
+    botao.addEventListener("click", () => botao.closest("dialog").close()));
+  document.addEventListener("click", (evento) => {
+    const alvo = (seletor) => evento.target.closest(seletor);
+    if (alvo("[data-reprocessar]")) reprocessarExecucao(alvo("[data-reprocessar]").dataset.reprocessar);
+    if (alvo("[data-restaurar-versao]")) restaurarVersao(alvo("[data-restaurar-versao]").dataset.restaurarVersao);
+    if (alvo("[data-sair-jornada]")) sairJornada(alvo("[data-sair-jornada]").dataset.sairJornada);
+    if (alvo("[data-reinscrever]")) {
+      const botao = alvo("[data-reinscrever]");
+      reinscrever(botao.dataset.canal, botao.dataset.reinscrever);
+    }
+    if (alvo("[data-aba-mkt]")) trocarAbaMarketing(alvo("[data-aba-mkt]").dataset.abaMkt);
+    if (alvo("[data-mudar-plano]")) {
+      const botao = alvo("[data-mudar-plano]");
+      mudarPlanoEmpresa(botao.dataset.mudarPlano, botao.closest("tr").querySelector("select").value);
+    }
+  });
+  document.getElementById("metricas-dias").addEventListener("change", carregarMetricas);
+  document.getElementById("form-marca").addEventListener("submit", salvarMarca);
+  document.getElementById("form-marca").addEventListener("input", () => atualizarPreviaMarca());
+  document.getElementById("form-supressao").addEventListener("submit", adicionarSupressao);
+  let atraso = null;
+  document.getElementById("supressao-busca").addEventListener("input", () => {
+    window.clearTimeout(atraso);
+    atraso = window.setTimeout(carregarSupressoes, 300);
+  });
+  document.getElementById("form-ia").addEventListener("submit", salvarIA);
+  document.getElementById("previa-entrada").addEventListener("input", () => {
+    window.clearTimeout(atraso);
+    atraso = window.setTimeout(() => estado.previaNo && abrirPreviaEmail(estado.previaNo), 400);
+  });
+}
+
+async function carregarRecursosExtras() {
+  try {
+    const planos = await api("/api/saas/planos");
+    document.getElementById("nav-plano").classList.toggle("oculto", !planos.ativo);
+  } catch {
+    /* sem SaaS */
+  }
+  if (!pode("workflows.ver")) return;
+  try {
+    const ia = await api("/api/ia/config");
+    estado.iaConfig = ia;
+    document.getElementById("btn-descreva-ia").classList.toggle("oculto", !ia.ativa || !pode("workflows.gerir"));
+  } catch {
+    /* IA desligada */
+  }
+}
+
+// ---------------------------------------------------------------- simulação, versões, reprocessar
+async function simularWorkflow() {
+  if (!estado.workflowAtual) return;
+  const salvo = await salvarWorkflow(true);
+  if (!salvo) return;
+  const texto = window.prompt(
+    "Dados de exemplo para a simulação (JSON). Nada será enviado: e-mails, WhatsApp e APIs só mostram o que fariam.",
+    '{"nome": "Ana", "email": "ana@exemplo.com"}',
+  );
+  if (texto === null) return;
+  let entrada = {};
+  try {
+    entrada = texto.trim() ? JSON.parse(texto) : {};
+  } catch {
+    toast("Os dados de exemplo precisam ser um JSON válido.", "erro");
+    return;
+  }
+  try {
+    const execucao = await api(`/api/workflows/${salvo.id}/simular`, { method: "POST", body: JSON.stringify({ entrada }) });
+    mostrarRun(execucao);
+    toast(execucao.status === "erro" ? `Simulação com erro: ${execucao.erro}` : "Simulação concluída: nada foi enviado.", execucao.status === "erro" ? "erro" : "ok");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function abrirVersoes() {
+  if (!estado.workflowAtual) return;
+  try {
+    const dados = await api(`/api/workflows/${estado.workflowAtual.id}/versoes`);
+    document.getElementById("corpo-versoes").innerHTML = dados.versoes.length
+      ? dados.versoes.map((versao) => `
+        <tr>
+          <td><strong>v${versao.versao}</strong>${versao.versao === dados.atual ? ' <span class="tag">atual</span>' : ""}</td>
+          <td>${escapar(versao.nome)}</td>
+          <td>${versao.nos}</td>
+          <td>${escapar(versao.autor || "—")}</td>
+          <td class="mono">${escapar(formatarData(versao.criado_em))}</td>
+          <td class="celula-acoes">${versao.versao !== dados.atual && pode("workflows.gerir") ? `<button class="acao" type="button" data-restaurar-versao="${versao.versao}">Voltar para esta</button>` : ""}</td>
+        </tr>`).join("")
+      : linhaVazia(6, "Ainda não há versões salvas.");
+    document.getElementById("dialog-versoes").showModal();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function restaurarVersao(versao) {
+  if (!estado.workflowAtual) return;
+  if (!window.confirm(`Voltar o fluxo para a versão ${versao}? A versão atual continua no histórico.`)) return;
+  try {
+    const fluxo = await api(`/api/workflows/${estado.workflowAtual.id}/versoes/${versao}/restaurar`, { method: "POST" });
+    document.getElementById("dialog-versoes").close();
+    estado.alterado = false;
+    estado.workflows = await api("/api/workflows");
+    await carregarWorkflow(fluxo.id);
+    toast(`Fluxo voltou para a versão ${versao} (salvo como v${fluxo.versao}).`);
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function reprocessarExecucao(id) {
+  try {
+    const execucao = await api(`/api/execucoes/${id}/reprocessar`, { method: "POST" });
+    toast(execucao.status === "erro" ? `Reprocessada, mas deu erro de novo: ${execucao.erro}` : "Execução reprocessada.", execucao.status === "erro" ? "erro" : "ok");
+    await carregarExecucoes();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function reprocessarErros() {
+  if (!window.confirm("Rodar de novo as execuções com erro das últimas 24 horas (até 20)?")) return;
+  try {
+    const resultado = await api("/api/execucoes/reprocessar-erros", { method: "POST", body: JSON.stringify({}) });
+    toast(`${resultado.reprocessadas} reprocessada(s): ${resultado.concluido || 0} ok, ${resultado.erro || 0} com erro.`);
+    await carregarExecucoes();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+// ---------------------------------------------------------------- jornadas
+async function carregarJornadas() {
+  try {
+    const dados = await api("/api/jornadas");
+    const r = dados.resumo || {};
+    document.getElementById("jornadas-resumo").innerHTML = [
+      ["Aguardando", r.aguardando || 0, "pessoas no meio de uma jornada"],
+      ["Continuaram", r.concluida || 0, "seguiram para o próximo passo"],
+      ["Compraram e saíram", r.saiu || 0, "saíram ao converter"],
+      ["Tiradas", r.cancelada || 0, "saíram à mão ou por descadastro"],
+    ].map(([rotulo, valor, ajuda]) => `
+      <div class="resumo-card"><p class="resumo-rotulo">${rotulo}</p><p class="resumo-valor">${valor}</p><p class="resumo-ajuda">${ajuda}</p></div>`).join("");
+    document.getElementById("corpo-jornadas").innerHTML = dados.esperas.length
+      ? dados.esperas.map((espera) => `
+        <tr>
+          <td><strong>${escapar(espera.contato || "—")}</strong></td>
+          <td>${escapar(espera.workflow_nome || espera.workflow_id)}</td>
+          <td class="mono">${escapar(formatarData(espera.retomar_em))}</td>
+          <td>${espera.sair_se_converteu ? "sim" : "não"}</td>
+          <td class="celula-acoes"><button class="acao" type="button" data-sair-jornada="${escapar(espera.id)}">Tirar da jornada</button></td>
+        </tr>`).join("")
+      : linhaVazia(5, "Ninguém esperando. Use o nó 'Esperar (jornada)' num fluxo para criar sequências por contato.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function sairJornada(id) {
+  if (!window.confirm("Tirar este contato da jornada? Os próximos passos não serão enviados.")) return;
+  try {
+    await api("/api/jornadas/sair", { method: "POST", body: JSON.stringify({ espera_id: id }) });
+    await carregarJornadas();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+// ---------------------------------------------------------------- marketing
+function trocarAbaMarketing(aba) {
+  estado.abaMkt = aba;
+  document.querySelectorAll("[data-aba-mkt]").forEach((botao) => botao.classList.toggle("ativo", botao.dataset.abaMkt === aba));
+  document.querySelectorAll(".aba-mkt").forEach((painel) => painel.classList.toggle("oculto", painel.dataset.aba !== aba));
+  carregarMarketing();
+}
+
+function carregarMarketing() {
+  const aba = estado.abaMkt || "metricas";
+  if (aba === "metricas") carregarMetricas();
+  if (aba === "marca") carregarMarca();
+  if (aba === "descadastros") carregarSupressoes();
+  if (aba === "whatsapp") carregarMensagensWhatsApp();
+  if (aba === "ia") carregarIA();
+}
+
+async function carregarMetricas() {
+  const dias = document.getElementById("metricas-dias").value;
+  try {
+    const dados = await api(`/api/metricas?dias=${dias}`);
+    const t = dados.totais;
+    document.getElementById("metricas-resumo").innerHTML = [
+      ["Execuções", t.execucoes, `${t.erros} com erro`],
+      ["E-mails", t.emails, "enviados no período"],
+      ["WhatsApp", t.whatsapp, "mensagens enviadas"],
+      ["Conversões", t.conversoes, moeda(t.valor)],
+    ].map(([rotulo, valor, ajuda]) => `
+      <div class="resumo-card"><p class="resumo-rotulo">${rotulo}</p><p class="resumo-valor">${Number(valor).toLocaleString("pt-BR")}</p><p class="resumo-ajuda">${escapar(ajuda)}</p></div>`).join("");
+    document.getElementById("corpo-metricas").innerHTML = dados.fluxos.length
+      ? dados.fluxos.map((f) => `
+        <tr>
+          <td><strong>${escapar(f.nome)}</strong>${f.aguardando ? `<br><small>${f.aguardando} em jornada</small>` : ""}</td>
+          <td class="num">${f.execucoes}${f.erros ? ` <small class="texto-erro">(${f.erros} erro)</small>` : ""}</td>
+          <td class="num">${f.email.enviados}</td>
+          <td class="num">${percentual(f.email.taxa_abertura)}</td>
+          <td class="num">${percentual(f.email.taxa_clique)}</td>
+          <td class="num">${f.whatsapp.enviados}</td>
+          <td class="num">${f.whatsapp.lidos}</td>
+          <td class="num">${f.conversoes}${f.taxa_conversao !== null ? ` <small>(${percentual(f.taxa_conversao)})</small>` : ""}</td>
+          <td class="num">${moeda(f.valor)}</td>
+        </tr>`).join("")
+      : linhaVazia(9, "Sem execuções no período.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function carregarMarca() {
+  try {
+    const marca = await api("/api/marca");
+    document.getElementById("marca-nome").value = marca.nome;
+    document.getElementById("marca-cor").value = marca.cor;
+    document.getElementById("marca-logo").value = marca.logo_url;
+    document.getElementById("marca-rodape").value = marca.rodape;
+    document.getElementById("marca-endereco").value = marca.endereco;
+    atualizarPreviaMarca();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+function dadosMarca() {
+  return {
+    nome: document.getElementById("marca-nome").value,
+    cor: document.getElementById("marca-cor").value,
+    logo_url: document.getElementById("marca-logo").value,
+    rodape: document.getElementById("marca-rodape").value,
+    endereco: document.getElementById("marca-endereco").value,
+  };
+}
+
+async function atualizarPreviaMarca() {
+  window.clearTimeout(estado.timerMarca);
+  estado.timerMarca = window.setTimeout(async () => {
+    // A prévia da aba Marca usa a marca salva; ao salvar, atualiza.
+    const previa = await api("/api/email/previa", {
+      method: "POST",
+      body: JSON.stringify({
+        config: { usar_marca: true, marketing: true, titulo: "Novidades da semana", assunto: "Novidades",
+          corpo: "Olá, {{ entrada.nome }}!\n\nChegaram produtos novos na loja. **Frete grátis** até domingo.",
+          botao_texto: "Ver novidades", botao_url: "https://exemplo.com.br" },
+        entrada: { nome: "Ana" },
+      }),
+    }).catch(() => null);
+    if (previa) document.getElementById("marca-previa").srcdoc = previa.html;
+  }, 250);
+}
+
+async function salvarMarca(evento) {
+  evento.preventDefault();
+  try {
+    await api("/api/marca", { method: "PUT", body: JSON.stringify(dadosMarca()) });
+    toast("Marca salva.");
+    atualizarPreviaMarca();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function carregarSupressoes() {
+  const busca = encodeURIComponent(document.getElementById("supressao-busca").value.trim());
+  try {
+    const lista = await api(`/api/supressoes?busca=${busca}`);
+    const podeGerir = pode("marketing.gerir");
+    document.getElementById("corpo-supressoes").innerHTML = lista.length
+      ? lista.map((item) => `
+        <tr>
+          <td><strong>${escapar(item.contato)}</strong></td>
+          <td><span class="tag">${escapar(item.canal)}</span></td>
+          <td>${escapar(item.motivo || "—")}</td>
+          <td>${escapar(item.origem || "—")}</td>
+          <td class="mono">${escapar(formatarData(item.criado_em))}</td>
+          <td class="celula-acoes">${podeGerir ? `<button class="acao" type="button" data-canal="${escapar(item.canal)}" data-reinscrever="${escapar(item.contato)}">Reinscrever</button>` : ""}</td>
+        </tr>`).join("")
+      : linhaVazia(6, "Ninguém na lista.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function adicionarSupressao(evento) {
+  evento.preventDefault();
+  try {
+    await api("/api/supressoes", {
+      method: "POST",
+      body: JSON.stringify({
+        canal: document.getElementById("supressao-canal").value,
+        contato: document.getElementById("supressao-contato").value.trim(),
+        motivo: document.getElementById("supressao-motivo").value.trim(),
+      }),
+    });
+    document.getElementById("supressao-contato").value = "";
+    document.getElementById("supressao-motivo").value = "";
+    await carregarSupressoes();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function reinscrever(canal, contato) {
+  if (!window.confirm(`${contato} voltará a receber marketing por ${canal}. Só faça isso com o consentimento da pessoa.`)) return;
+  try {
+    await api(`/api/supressoes/${encodeURIComponent(canal)}/${encodeURIComponent(contato)}`, { method: "DELETE" });
+    await carregarSupressoes();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function carregarMensagensWhatsApp() {
+  document.getElementById("url-webhook-whatsapp").textContent = `${window.location.origin}/api/whatsapp/webhook`;
+  try {
+    const lista = await api("/api/whatsapp/mensagens");
+    document.getElementById("corpo-mensagens-wa").innerHTML = lista.length
+      ? lista.map((m) => `
+        <tr>
+          <td><strong>${escapar(m.nome || m.de)}</strong><br><small class="mono">${escapar(m.de)}</small></td>
+          <td>${escapar(m.texto || `(${m.tipo})`)}</td>
+          <td class="mono">${escapar(formatarData(m.recebido_em))}</td>
+        </tr>`).join("")
+      : linhaVazia(3, "Nenhuma mensagem recebida ainda.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function carregarIA() {
+  try {
+    const config = await api("/api/ia/config");
+    const seletor = document.getElementById("ia-credencial");
+    seletor.innerHTML = '<option value="">— escolha —</option>' + estado.credenciais
+      .map((c) => `<option value="${escapar(c.nome)}" ${c.nome === config.credencial ? "selected" : ""}>${escapar(c.nome)} (${escapar(c.tipo)})</option>`)
+      .join("");
+    document.getElementById("ia-provedor").value = config.provedor || "";
+    document.getElementById("ia-modelo").value = config.modelo || "";
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function salvarIA(evento) {
+  evento.preventDefault();
+  try {
+    const config = await api("/api/ia/config", {
+      method: "PUT",
+      body: JSON.stringify({
+        provedor: document.getElementById("ia-provedor").value,
+        credencial: document.getElementById("ia-credencial").value,
+        modelo: document.getElementById("ia-modelo").value,
+      }),
+    });
+    toast(config.ativa ? "IA configurada: o botão ✨ aparece em Visão geral." : "IA desligada.");
+    carregarRecursosExtras();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function descreverComIA() {
+  const texto = document.getElementById("descreva-texto").value.trim();
+  if (!texto) {
+    document.getElementById("descreva-texto").focus();
+    return;
+  }
+  const botao = document.getElementById("btn-descreva-ia");
+  botao.disabled = true;
+  botao.textContent = "✨ Pensando…";
+  try {
+    const resultado = await api("/api/intencao/ia", { method: "POST", body: JSON.stringify({ texto }) });
+    toast(`${resultado.titulo} (${resultado.canal}): ${resultado.explicacao}`);
+    await usarSugestao(resultado.modelo_id, resultado.parametros);
+  } catch (erro) {
+    toast(erro.message, "erro");
+  } finally {
+    botao.disabled = false;
+    botao.textContent = "✨ Preencher com IA";
+  }
+}
+
+async function abrirPreviaEmail(noId) {
+  const no = estado.editor.getNodeFromId(noId);
+  if (!no) return;
+  estado.previaNo = noId;
+  let entrada = {};
+  try {
+    entrada = JSON.parse(document.getElementById("previa-entrada").value || "{}");
+  } catch {
+    return; // ainda digitando o JSON
+  }
+  try {
+    const previa = await api("/api/email/previa", { method: "POST", body: JSON.stringify({ config: no.data.config || {}, entrada }) });
+    document.getElementById("previa-assunto").textContent = previa.assunto || "(sem assunto)";
+    document.getElementById("previa-iframe").srcdoc = previa.html;
+    const dialogo = document.getElementById("dialog-previa");
+    if (!dialogo.open) dialogo.showModal();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+// ---------------------------------------------------------------- plano (SaaS)
+async function carregarPlano() {
+  const alvo = document.getElementById("plano-conteudo");
+  try {
+    const dados = await api("/api/saas/minha-empresa");
+    if (dados.operador) {
+      const [planos, empresas] = await Promise.all([api("/api/saas/planos"), pode("planos.gerir") ? api("/api/saas/empresas") : []]);
+      const opcoes = (atual) => planos.planos.map((p) => `<option value="${escapar(p.id)}" ${p.id === atual ? "selected" : ""}>${escapar(p.nome)}</option>`).join("");
+      alvo.innerHTML = `
+        <div class="card">
+          <div class="card-cabecalho"><div><h3>Planos</h3><p class="subtitulo">Valores e limites valem para todas as empresas. Ajuste pela API <code>PUT /api/saas/planos/{id}</code>.</p></div></div>
+          <div class="tabela-envolucro"><table class="tabela"><thead><tr><th>Plano</th><th>Preço/mês</th><th>Execuções/mês</th><th>Fluxos</th><th>Usuários</th></tr></thead><tbody>
+          ${planos.planos.map((p) => `<tr><td><strong>${escapar(p.nome)}</strong></td><td class="num">${moeda(p.preco_mensal)}</td><td class="num">${p.limite_execucoes ?? "∞"}</td><td class="num">${p.limite_fluxos ?? "∞"}</td><td class="num">${p.limite_usuarios ?? "∞"}</td></tr>`).join("")}
+          </tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-cabecalho"><div><h3>Empresas</h3><p class="subtitulo">Uso do mês e situação da assinatura de cada cliente.</p></div></div>
+          <div class="tabela-envolucro"><table class="tabela"><thead><tr><th>Empresa</th><th>Situação</th><th>Execuções</th><th>Fluxos</th><th>Próx. cobrança</th><th>Plano</th></tr></thead><tbody>
+          ${empresas.length ? empresas.map((e) => `<tr><td><strong>${escapar(e.nome)}</strong></td><td><span class="status status-${e.assinatura.status === "ativa" ? "concluido" : "erro"}">${escapar(e.assinatura.status)}</span></td><td class="num">${e.uso.execucoes_mes}</td><td class="num">${e.uso.fluxos}</td><td class="mono">${escapar(e.assinatura.proxima_cobranca || "—")}</td><td class="celula-acoes"><select>${opcoes(e.assinatura.plano_id)}</select><button class="acao" type="button" data-mudar-plano="${escapar(e.id)}">Aplicar</button></td></tr>`).join("") : linhaVazia(6, "Nenhuma empresa cadastrada (Acessos → Empresas).")}
+          </tbody></table></div>
+        </div>`;
+      return;
+    }
+    const { assinatura, uso, limites, cobrancas } = dados;
+    const barra = (rotulo, valor, limite) => {
+      const total = limite ?? null;
+      const largura = total ? Math.min(100, Math.round((100 * valor) / total)) : 0;
+      return `<div class="uso-linha"><span>${rotulo}</span><strong>${valor}${total !== null ? ` / ${total}` : " (ilimitado)"}</strong><div class="uso-barra"><span style="width:${largura}%"></span></div></div>`;
+    };
+    alvo.innerHTML = `
+      <div class="grid-duas">
+        <div class="card">
+          <h3>Plano ${escapar(assinatura.plano.nome)}</h3>
+          <p class="subtitulo">${assinatura.plano.preco_mensal ? `${moeda(assinatura.plano.preco_mensal)} por mês` : "Gratuito"} · situação: <strong>${escapar(assinatura.status)}</strong></p>
+          ${barra("Execuções neste mês", uso.execucoes_mes, limites.execucoes_mes)}
+          ${barra("Fluxos", uso.fluxos, limites.fluxos)}
+          ${barra("Usuários", uso.usuarios, limites.usuarios)}
+          <p class="ajuda">Simulações não contam no limite. Para mudar de plano, fale com a gente.</p>
+        </div>
+        <div class="card">
+          <h3>Cobranças</h3>
+          ${cobrancas.length ? cobrancas.map((c) => `
+            <div class="cobranca"><strong>${escapar(c.referencia)}</strong> · ${moeda(c.valor)} · <span class="status status-${c.status === "paga" ? "concluido" : "executando"}">${escapar(c.status)}</span>
+            ${c.status !== "paga" && c.qr_code ? `<label class="ajuda">PIX copia e cola</label><textarea readonly rows="2" class="mono">${escapar(c.qr_code)}</textarea>` : ""}</div>`).join("") : '<p class="vazio">Nenhuma cobrança.</p>'}
+        </div>
+      </div>`;
+  } catch (erro) {
+    alvo.innerHTML = `<p class="vazio">${escapar(erro.message)}</p>`;
+  }
+}
+
+async function mudarPlanoEmpresa(empresaId, planoId) {
+  try {
+    await api(`/api/saas/empresas/${empresaId}/plano`, { method: "POST", body: JSON.stringify({ plano_id: planoId }) });
+    toast("Plano atualizado.");
+    carregarPlano();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}

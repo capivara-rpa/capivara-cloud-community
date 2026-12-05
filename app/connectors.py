@@ -26,6 +26,7 @@ from urllib.parse import quote, urlparse
 import httpx
 from openpyxl import Workbook, load_workbook
 
+from . import nos_extras
 from .bancos import CONECTOR as CONECTOR_BANCO
 from .bancos import executar_banco
 from .config import PASTA_DADOS, PASTA_SAIDAS, RAIZ
@@ -2105,7 +2106,45 @@ CONJUNTOS_ORDEM = [
     "Funções Capivara",
 ]
 
+CATALOGO.extend(nos_extras.CONECTORES)
+CONJUNTOS_ORDEM[CONJUNTOS_ORDEM.index("Lógica") + 1:CONJUNTOS_ORDEM.index("Lógica") + 1] = [
+    "Jornadas", "Marketing",
+]
+CONJUNTOS_ORDEM.extend(["Lojas", "Capivara"])
+
+_CAMPOS_MARKETING_EMAIL = [
+    _campo("marketing", "Mensagem de marketing", "checkbox", padrao=False,
+           ajuda="Respeita o descadastro (LGPD), põe o link de saída e mede aberturas e cliques.",
+           mostrar_se={"acao": ["enviar"]}),
+    _campo("usar_marca", "Montar com a marca", "checkbox", padrao=False,
+           ajuda="Usa a marca (Marketing → Marca): título, o texto acima e um botão.",
+           mostrar_se={"acao": ["enviar"]}),
+    _campo("titulo", "Título do e-mail", mostrar_se={"acao": ["enviar"]}),
+    _campo("botao_texto", "Texto do botão", placeholder="Ver meu pedido",
+           mostrar_se={"acao": ["enviar"]}),
+    _campo("botao_url", "Link do botão", placeholder="https://...",
+           mostrar_se={"acao": ["enviar"]}),
+]
+_CAMPOS_AVANCADOS = [
+    _campo("_tentativas", "Tentar de novo se falhar (vezes)", "number", padrao=0,
+           ajuda="0 a 5 novas tentativas antes de dar erro."),
+    _campo("_intervalo", "Intervalo entre tentativas (s)", "number", padrao=5),
+    _campo("_continuar_em_erro", "Continuar o fluxo mesmo se este passo falhar", "checkbox",
+           padrao=False),
+]
+_SEM_AVANCADOS = {"condicao", "escolher", "para_cada", "esperar", "fim", "log", "espera",
+                  "verificar_supressao"}
+
 for _item in CATALOGO:
+    if _item["tipo"] == "email":
+        _item["campos"].extend(_CAMPOS_MARKETING_EMAIL)
+    if _item["tipo"] == "whatsapp":
+        _item["campos"].append(_campo(
+            "marketing", "Mensagem de marketing", "checkbox", padrao=False,
+            ajuda="Não envia para quem respondeu SAIR/PARAR ou está na lista de descadastro.",
+        ))
+    if _item.get("entradas", 1) and _item["tipo"] not in _SEM_AVANCADOS:
+        _item["campos"].extend(dict(campo) for campo in _CAMPOS_AVANCADOS)
     _item.setdefault("conjunto", CONJUNTOS.get(_item["tipo"], _item.get("categoria", "Ações")))
     _item.setdefault("logo", f"/static/img/logos/{LOGOS.get(_item['tipo'], 'generico')}.svg")
 
@@ -2116,7 +2155,11 @@ def _credencial(nome: str | None) -> dict[str, Any]:
     if not nome:
         return {}
     registro = obter_credencial(nome, mascarar_dados=False)
-    if not registro:
+    from .saas import empresa_da_execucao
+
+    empresa = empresa_da_execucao.get()
+    if not registro or (empresa and registro.get("empresa_id") != empresa):
+        # No SaaS, um fluxo só usa credenciais da própria empresa.
         raise ValueError(f"Credencial '{nome}' não encontrada.")
     return registro.get("dados", {})
 
@@ -2291,13 +2334,37 @@ def _smtp_conectar(cred: dict[str, Any]) -> smtplib.SMTP:
     return smtp
 
 
-def _email_enviar(config: dict[str, Any]) -> dict[str, Any]:
-    cred = _email_credencial(config)
-    usuario = str(cred.get("usuario") or "")
-    remetente = str(cred.get("remetente") or usuario)
+def _email_enviar(config: dict[str, Any], contexto: dict[str, Any] | None = None) -> dict[str, Any]:
+    from . import marketing
+
     para = _enderecos(config.get("para"))
     if not para:
         raise ValueError("Informe ao menos um destinatário.")
+    if _booleano(config.get("marketing")):
+        # Marketing: uma mensagem por pessoa (descadastro e métricas individuais), nunca
+        # para quem pediu para sair.
+        enviados, suprimidos = [], [e for e in para if marketing.suprimido("email", e)]
+        for destinatario in [e for e in para if e not in suprimidos]:
+            enviados.append(_email_um(config, [destinatario], contexto, marketing=True))
+        return {
+            "enviado": bool(enviados),
+            "para": [e["para"][0] for e in enviados],
+            "suprimidos": suprimidos,
+            "assunto": str(config.get("assunto") or ""),
+            "envios": [e["envio_id"] for e in enviados],
+        }
+    return _email_um(config, para, contexto, marketing=False)
+
+
+def _email_um(config: dict[str, Any], para: list[str], contexto: dict[str, Any] | None,
+              marketing: bool) -> dict[str, Any]:
+    from . import marketing as mkt
+
+    cred = _email_credencial(config)
+    usuario = str(cred.get("usuario") or "")
+    remetente = str(cred.get("remetente") or usuario)
+    assunto = str(config.get("assunto") or "")
+    envio_ids = [mkt.criar_envio("email", e, assunto, contexto) for e in para]
     mensagem = EmailMessage()
     mensagem["From"] = remetente
     mensagem["To"] = ", ".join(para)
@@ -2307,7 +2374,21 @@ def _email_enviar(config: dict[str, Any]) -> dict[str, Any]:
         mensagem["Bcc"] = ", ".join(_enderecos(config.get("bcc")))
     mensagem["Subject"] = str(config.get("assunto") or "")
     corpo = str(config.get("corpo") or "")
-    if _booleano(config.get("html")):
+    link_sair = mkt.link_descadastro("email", para[0]) if marketing else None
+    if link_sair:
+        mensagem["List-Unsubscribe"] = f"<{link_sair}>"
+        mensagem["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    usar_html = _booleano(config.get("html"))
+    if _booleano(config.get("usar_marca")):
+        corpo, usar_html = mkt.montar_email_html(config, link_sair=link_sair), True
+    elif link_sair:
+        corpo += (
+            f'<p style="font-size:12px;color:#8A8378"><a href="{link_sair}">Não quero mais receber '
+            "estes e-mails</a></p>" if usar_html else f"\n\n--\nPara não receber mais: {link_sair}"
+        )
+    if usar_html and marketing:
+        corpo = mkt.rastrear_html(corpo, envio_ids[0])
+    if usar_html:
         mensagem.set_content("Seu cliente de e-mail não suporta HTML.")
         mensagem.add_alternative(corpo, subtype="html")
     else:
@@ -2323,13 +2404,21 @@ def _email_enviar(config: dict[str, Any]) -> dict[str, Any]:
             filename=nome,
         )
         anexos.append(nome)
-    with _smtp_conectar(cred) as smtp:
-        smtp.send_message(mensagem)
+    try:
+        with _smtp_conectar(cred) as smtp:
+            smtp.send_message(mensagem)
+    except Exception as exc:
+        for envio_id in envio_ids:
+            mkt.atualizar_envio(envio_id, "erro", erro=str(exc))
+        raise
+    for envio_id in envio_ids:
+        mkt.atualizar_envio(envio_id, "enviado")
     return {
         "enviado": True,
         "para": para,
         "assunto": mensagem["Subject"],
         "anexos": anexos,
+        "envio_id": envio_ids[0],
     }
 
 
@@ -2582,10 +2671,10 @@ def _email_marcar(config: dict[str, Any], lido: bool = True) -> dict[str, Any]:
         imap.logout()
 
 
-def _email(config: dict[str, Any]) -> dict[str, Any]:
+def _email(config: dict[str, Any], contexto: dict[str, Any] | None = None) -> dict[str, Any]:
     acao = str(config.get("acao") or "enviar").lower()
     if acao == "enviar":
-        return _email_enviar(config)
+        return _email_enviar(config, contexto)
     if acao == "testar_conexao":
         return _email_testar(config)
     if acao == "listar":
@@ -2910,7 +2999,11 @@ def _parametros_template(valor: Any) -> list[str]:
     return [str(item).strip() or "-" for item in itens if item is not None]
 
 
-def _whatsapp(config: dict[str, Any]) -> dict[str, Any]:
+def _whatsapp(config: dict[str, Any], contexto: dict[str, Any] | None = None) -> dict[str, Any]:
+    from . import marketing as mkt
+
+    if _booleano(config.get("marketing")) and mkt.suprimido("whatsapp", config.get("para")):
+        return {"enviado": False, "suprimido": True, "para": str(config.get("para") or "")}
     cred = _credencial(config.get("credencial"))
     token = str(cred.get("token") or cred.get("access_token") or "")
     phone_id = str(config.get("phone_number_id") or cred.get("phone_number_id") or "")
@@ -2949,12 +3042,17 @@ def _whatsapp(config: dict[str, Any]) -> dict[str, Any]:
         corpo.update(type="text", text={"body": texto})
     else:
         raise ValueError(f"Tipo de mensagem desconhecido: {acao}")
-    resposta = httpx.post(
-        f"https://graph.facebook.com/{versao}/{phone_id}/messages",
-        headers={"Authorization": f"Bearer {token}"},
-        json=corpo,
-        timeout=30,
-    )
+    envio_id = mkt.criar_envio("whatsapp", para, str(config.get("template") or acao), contexto)
+    try:
+        resposta = httpx.post(
+            f"https://graph.facebook.com/{versao}/{phone_id}/messages",
+            headers={"Authorization": f"Bearer {token}"},
+            json=corpo,
+            timeout=30,
+        )
+    except httpx.HTTPError as exc:
+        mkt.atualizar_envio(envio_id, "erro", erro=str(exc))
+        raise
     try:
         dados = resposta.json()
     except ValueError:
@@ -2968,12 +3066,16 @@ def _whatsapp(config: dict[str, Any]) -> dict[str, Any]:
             dica = " Passaram 24h da última mensagem do cliente: use um template aprovado."
         elif codigo == 132001:
             dica = " Confira o nome e o idioma do template no WhatsApp Manager."
+        mkt.atualizar_envio(envio_id, "erro", erro=f"{codigo} {detalhe}")
         raise ValueError(
             f"WhatsApp recusou ({codigo or resposta.status_code}): "
             f"{detalhe or resposta.text[:300]}.{dica}"
         )
     mensagens = dados.get("messages", [])
+    provedor_id = mensagens[0].get("id") if mensagens else None
+    mkt.atualizar_envio(envio_id, "enviado", provedor_id=provedor_id)
     return {
+        "envio_id": envio_id,
         "enviado": True,
         "id": mensagens[0].get("id") if mensagens else None,
         "status": mensagens[0].get("message_status") if mensagens else None,
@@ -4476,7 +4578,7 @@ def executar(tipo: str, config: dict[str, Any], contexto: dict[str, Any]) -> dic
     if tipo == "http":
         return _http(config)
     if tipo == "email":
-        return _email(config)
+        return _email(config, contexto)
     if tipo == "excel":
         return _excel(config)
     if tipo == "slack":
@@ -4500,7 +4602,7 @@ def executar(tipo: str, config: dict[str, Any], contexto: dict[str, Any]) -> dic
     if tipo == "openai":
         return _openai(config)
     if tipo == "whatsapp":
-        return _whatsapp(config)
+        return _whatsapp(config, contexto)
     if tipo == "sap_document_ai":
         return _sap_document_ai(config)
     if tipo == "oracle_fornecedores":
@@ -4515,6 +4617,8 @@ def executar(tipo: str, config: dict[str, Any], contexto: dict[str, Any]) -> dic
         return executar_funcao(tipo, config)
     if tipo in REST_PERFIS:
         return _api_rest(tipo, config)
+    if tipo in nos_extras.TIPOS:
+        return nos_extras.executar(tipo, config, contexto, _credencial)
     if tipo == "renderizar_template":
         return _renderizar_template(config, contexto)
     if tipo == "validar_variaveis":

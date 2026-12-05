@@ -3362,3 +3362,52 @@ input[type="radio"] {
     display: none;
   }
 }
+
+/* ---------- pacote janeiro/2027 ---------- */
+.status-aguardando {
+  background: rgba(224, 164, 0, 0.14);
+  color: #8A6200;
+}
+.status-aguardando::before { background: #E0A400; }
+.status-cancelado {
+  background: rgba(138, 131, 120, 0.14);
+  color: var(--texto-suave, #6B6357);
+}
+.status-cancelado::before { background: #8A8378; }
+[data-tema="escuro"] .status-aguardando { color: #F0C24B; }
+
+.abas-marketing { margin-bottom: 16px; flex-wrap: wrap; }
+.aba-mkt { display: grid; gap: 16px; }
+.aba-mkt.oculto { display: none; }
+#form-supressao { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+#form-supressao input { min-width: 200px; }
+
+.previa-email {
+  width: 100%;
+  min-height: 520px;
+  border: 1px solid var(--card-borda);
+  border-radius: 10px;
+  background: #FFFFFF;
+}
+.modal-previa { width: min(760px, 94vw); }
+.modal-previa .campo textarea { font-family: "JetBrains Mono", monospace; font-size: 12px; }
+
+.tabela .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.texto-erro { color: var(--perigo); }
+
+.uso-linha { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 14px 0; }
+.uso-barra { grid-column: 1 / -1; height: 8px; border-radius: 999px; background: var(--bg); overflow: hidden; }
+.uso-barra span { display: block; height: 100%; background: var(--primaria); border-radius: 0 4px 4px 0; }
+.cobranca { padding: 10px 0; border-bottom: 1px solid var(--card-borda); display: grid; gap: 6px; }
+.cobranca textarea { width: 100%; font-size: 11px; }
+#marca-cor { width: 72px; height: 40px; padding: 4px; cursor: pointer; }
+.modal-previa > .campo,
+.modal-previa > .previa-email { margin: 12px 20px; width: calc(100% - 40px); }
+.modal-previa > .previa-email { margin-bottom: 20px; }
+#form-supressao > * { width: auto; flex: 0 1 auto; }
+#form-supressao input { flex: 1 1 180px; min-width: 160px; }
+#form-supressao #supressao-busca { flex: 0 1 220px; margin-left: auto; }
+.sidebar-nav { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+.sidebar-nav::-webkit-scrollbar { width: 6px; }
+.sidebar-nav::-webkit-scrollbar-track { background: transparent; }
+.sidebar-nav::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }

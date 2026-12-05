@@ -40,6 +40,9 @@ jobs:
       - name: Checar JavaScript
         run: node --check app/static/app.js
 
+      - name: Fichas da comunidade
+        run: python -m app.comunidade validar
+
       - name: Pytest
         env:
           CAPIVARA_CLOUD_AGENDADOR: "false"

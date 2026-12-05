@@ -110,7 +110,7 @@ def test_modelo_do_catalogo_roda_de_ponta_a_ponta(modelo, monkeypatch):
     enviados = []
     for funcao in ("_email_enviar", "_whatsapp", "_teams", "_slack"):
         monkeypatch.setattr(
-            connectors, funcao, lambda c, f=funcao: enviados.append((f, c)) or {"ok": 1}
+            connectors, funcao, lambda c, *_resto, f=funcao: enviados.append((f, c)) or {"ok": 1}
         )
     valores = {
         "credencial_banco": _banco_sintetico(modelo, ficha),

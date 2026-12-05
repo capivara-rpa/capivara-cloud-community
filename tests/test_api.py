@@ -33,7 +33,7 @@ def test_catalogo_e_modelos(cliente):
         "microsoft_graph_users",
         "utilidades_br",
     } <= tipos
-    assert len(catalogo.json()["conectores"]) == 71
+    assert len(catalogo.json()["conectores"]) == 91
     assert "Microsoft 365" in catalogo.json()["conjuntos"]
     assert "Git" in catalogo.json()["conjuntos"]
     assert "CRM" in catalogo.json()["conjuntos"]

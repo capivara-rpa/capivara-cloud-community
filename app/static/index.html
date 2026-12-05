@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/drawflow.min.css">
-  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="stylesheet" href="/static/styles.css?v=20">
 </head>
 <body>
   <div class="app">
@@ -34,6 +34,12 @@
           <li><button class="nav-link" data-view="agendamentos"><span class="nav-icone">◷</span> Agendamentos</button></li>
           <li><button class="nav-link" data-view="conexoes"><span class="nav-icone">◌</span> Conexões</button></li>
           <li><button class="nav-link" data-view="credenciais"><span class="nav-icone">⌘</span> Credenciais</button></li>
+        </ul>
+        <p class="nav-titulo">Clientes</p>
+        <ul>
+          <li data-permissao="jornadas.gerir"><button class="nav-link" data-view="jornadas"><span class="nav-icone">⏳</span> Jornadas</button></li>
+          <li data-permissao="metricas.ver"><button class="nav-link" data-view="marketing"><span class="nav-icone">★</span> Marketing</button></li>
+          <li id="nav-plano" class="oculto"><button class="nav-link" data-view="plano"><span class="nav-icone">◎</span> Plano</button></li>
         </ul>
         <p class="nav-titulo">Sistema</p>
         <ul>
@@ -79,6 +85,7 @@
             <form id="form-descreva" class="descreva-caixa" autocomplete="off">
               <input id="descreva-texto" maxlength="500" placeholder="Ex.: avisar o cliente no WhatsApp quando o pedido for enviado" aria-label="Descreva o que você quer automatizar">
               <button class="botao-primario" type="submit">Criar</button>
+              <button class="botao-secundario oculto" id="btn-descreva-ia" type="button" title="Usa a IA configurada em Marketing → IA">✨ Preencher com IA</button>
             </form>
             <div class="descreva-exemplos">
               <span>Experimente:</span>
@@ -130,6 +137,8 @@
             <button id="btn-ativo" class="botao-secundario botao-ativo" type="button" title="Fluxos ativos rodam sozinhos pelos gatilhos e agendamentos">● Ativo</button>
             <button id="btn-novo-fluxo" class="botao-secundario" type="button">+ Novo</button>
             <button id="btn-salvar" class="botao-secundario" type="button">Salvar</button>
+            <button id="btn-versoes" class="botao-secundario" type="button" title="Histórico do fluxo e voltar para uma versão anterior">Versões</button>
+            <button id="btn-simular" class="botao-secundario" type="button" title="Roda com dados de exemplo sem enviar nada">Simular</button>
             <button id="btn-executar" class="botao-primario" type="button">▶ Rodar</button>
             <button id="btn-excluir" class="botao-perigo" type="button">Excluir</button>
           </div>
@@ -213,7 +222,10 @@
               <h3>Execuções</h3>
               <p class="subtitulo">Cada passo fica registrado com entrada, saída e duração.</p>
             </div>
-            <button id="btn-atualizar-execucoes" class="botao-secundario" type="button">Atualizar</button>
+            <div class="barra-acoes">
+              <button id="btn-reprocessar-erros" class="botao-secundario" type="button" title="Roda de novo as execuções com erro das últimas 24 horas">↻ Reprocessar erros (24h)</button>
+              <button id="btn-atualizar-execucoes" class="botao-secundario" type="button">Atualizar</button>
+            </div>
           </div>
           <div class="tabela-envolucro">
             <table class="tabela">
@@ -231,6 +243,129 @@
             </table>
           </div>
         </div>
+      </section>
+
+      <section id="view-jornadas" class="view oculto">
+        <div class="resumo" id="jornadas-resumo"></div>
+        <div class="card">
+          <div class="card-cabecalho">
+            <div>
+              <h3>Contatos aguardando</h3>
+              <p class="subtitulo">Cada linha é uma pessoa pausada num nó <strong>Esperar</strong>. O fluxo continua sozinho no horário; quem comprar (com "sair se comprar") ou se descadastrar sai da jornada.</p>
+            </div>
+            <button id="btn-atualizar-jornadas" class="botao-secundario" type="button">Atualizar</button>
+          </div>
+          <div class="tabela-envolucro">
+            <table class="tabela">
+              <thead><tr><th>Contato</th><th>Fluxo</th><th>Continua em</th><th>Sai se comprar</th><th></th></tr></thead>
+              <tbody id="corpo-jornadas"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-marketing" class="view oculto">
+        <div class="segmentado abas-marketing" role="tablist">
+          <button type="button" class="botao-secundario ativo" data-aba-mkt="metricas">Métricas</button>
+          <button type="button" class="botao-secundario" data-aba-mkt="marca">Marca do e-mail</button>
+          <button type="button" class="botao-secundario" data-aba-mkt="descadastros">Descadastros (LGPD)</button>
+          <button type="button" class="botao-secundario" data-aba-mkt="whatsapp">WhatsApp recebido</button>
+          <button type="button" class="botao-secundario" data-aba-mkt="ia">IA opcional</button>
+        </div>
+
+        <div class="aba-mkt" data-aba="metricas">
+          <div class="resumo" id="metricas-resumo"></div>
+          <div class="card">
+            <div class="card-cabecalho">
+              <div>
+                <h3>Por fluxo</h3>
+                <p class="subtitulo">Aberturas e cliques valem para e-mails de marketing (com rastreio). Conversões: compras registradas até 7 dias depois de uma mensagem do fluxo.</p>
+              </div>
+              <select id="metricas-dias"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select>
+            </div>
+            <div class="tabela-envolucro">
+              <table class="tabela">
+                <thead><tr><th>Fluxo</th><th>Execuções</th><th>E-mails</th><th>Abertura</th><th>Clique</th><th>WhatsApp</th><th>Lidos</th><th>Conversões</th><th>Valor</th></tr></thead>
+                <tbody id="corpo-metricas"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="aba-mkt oculto" data-aba="marca">
+          <div class="grid-duas">
+            <form class="card formulario" id="form-marca">
+              <h3>Marca do e-mail</h3>
+              <p class="subtitulo">Usada nos e-mails com "Montar com a marca". O rodapé com endereço identifica quem envia (boa prática de LGPD).</p>
+              <div class="campo"><label for="marca-nome">Nome</label><input id="marca-nome" maxlength="120"></div>
+              <div class="campo"><label for="marca-cor">Cor principal</label><input id="marca-cor" type="color" value="#1FA463"></div>
+              <div class="campo"><label for="marca-logo">Logo (https://...)</label><input id="marca-logo" type="url" placeholder="https://suaempresa.com.br/logo.png"></div>
+              <div class="campo"><label for="marca-rodape">Rodapé</label><textarea id="marca-rodape" rows="2"></textarea></div>
+              <div class="campo"><label for="marca-endereco">Endereço / CNPJ</label><input id="marca-endereco"></div>
+              <div class="modal-acoes"><button class="botao-primario" type="submit">Salvar marca</button></div>
+            </form>
+            <div class="card">
+              <h3>Prévia</h3>
+              <iframe id="marca-previa" class="previa-email" title="Prévia do e-mail" sandbox></iframe>
+            </div>
+          </div>
+        </div>
+
+        <div class="aba-mkt oculto" data-aba="descadastros">
+          <div class="card">
+            <div class="card-cabecalho">
+              <div>
+                <h3>Quem pediu para não receber marketing</h3>
+                <p class="subtitulo">Entram aqui os cliques em "Não quero mais receber", respostas SAIR/PARAR no WhatsApp e quem você adicionar. Mensagens marcadas como marketing nunca vão para esta lista.</p>
+              </div>
+            </div>
+            <form class="form-agendamento" id="form-supressao">
+              <select id="supressao-canal"><option value="email">E-mail</option><option value="whatsapp">WhatsApp</option><option value="todos">Todos os canais</option></select>
+              <input id="supressao-contato" placeholder="e-mail ou telefone" required>
+              <input id="supressao-motivo" placeholder="motivo (opcional)">
+              <button class="botao-primario" type="submit">Descadastrar</button>
+              <input id="supressao-busca" placeholder="buscar…" style="margin-left:auto">
+            </form>
+            <div class="tabela-envolucro">
+              <table class="tabela">
+                <thead><tr><th>Contato</th><th>Canal</th><th>Motivo</th><th>Origem</th><th>Quando</th><th></th></tr></thead>
+                <tbody id="corpo-supressoes"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="aba-mkt oculto" data-aba="whatsapp">
+          <div class="card">
+            <div class="card-cabecalho">
+              <div>
+                <h3>Mensagens recebidas no WhatsApp</h3>
+                <p class="subtitulo">No app da Meta, aponte o webhook para <code id="url-webhook-whatsapp"></code> com o token de verificação de <code>CAPIVARA_CLOUD_WHATSAPP_VERIFY_TOKEN</code> e o App Secret em <code>CAPIVARA_CLOUD_WHATSAPP_APP_SECRET</code>. Assine os campos <em>messages</em>.</p>
+              </div>
+            </div>
+            <div class="tabela-envolucro">
+              <table class="tabela">
+                <thead><tr><th>De</th><th>Mensagem</th><th>Quando</th></tr></thead>
+                <tbody id="corpo-mensagens-wa"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="aba-mkt oculto" data-aba="ia">
+          <form class="card formulario" id="form-ia" style="max-width:640px">
+            <h3>IA opcional na descrição</h3>
+            <p class="subtitulo">Sem IA, o "O que você quer automatizar?" funciona por palavras-chave, de graça. Com a chave de IA da sua empresa, o botão <strong>✨ Preencher com IA</strong> escolhe o modelo e já escreve as mensagens. O texto digitado vai para o provedor escolhido; credenciais, tabelas e colunas nunca são preenchidas pela IA.</p>
+            <div class="campo"><label for="ia-provedor">Provedor</label><select id="ia-provedor"><option value="">Desligada</option><option value="anthropic">Anthropic (Claude)</option><option value="openai">OpenAI</option></select></div>
+            <div class="campo"><label for="ia-credencial">Credencial com a api_key</label><select id="ia-credencial"></select><span class="ajuda">Crie em Credenciais uma credencial do tipo <strong>ia</strong> com o campo <code>api_key</code>.</span></div>
+            <div class="campo"><label for="ia-modelo">Modelo (opcional)</label><input id="ia-modelo" placeholder="padrão do provedor"></div>
+            <div class="modal-acoes"><button class="botao-primario" type="submit">Salvar</button></div>
+          </form>
+        </div>
+      </section>
+
+      <section id="view-plano" class="view oculto">
+        <div id="plano-conteudo"></div>
       </section>
 
       <section id="view-agendamentos" class="view oculto">
@@ -556,6 +691,34 @@
     <div id="dialog-execucao-corpo"></div>
   </dialog>
 
+  <dialog id="dialog-versoes" class="modal">
+    <div class="modal-topo">
+      <div>
+        <h2>Versões do fluxo</h2>
+        <p>Cada vez que você salva uma mudança, a versão anterior fica guardada aqui.</p>
+      </div>
+      <button type="button" data-fechar-dialog aria-label="Fechar">×</button>
+    </div>
+    <div class="tabela-envolucro">
+      <table class="tabela">
+        <thead><tr><th>Versão</th><th>Nome</th><th>Nós</th><th>Quem</th><th>Quando</th><th></th></tr></thead>
+        <tbody id="corpo-versoes"></tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-previa" class="modal modal-previa">
+    <div class="modal-topo">
+      <div>
+        <h2 id="previa-assunto">Prévia do e-mail</h2>
+        <p>Com os dados de exemplo abaixo. Variáveis sem exemplo aparecem como estão.</p>
+      </div>
+      <button type="button" data-fechar-dialog aria-label="Fechar">×</button>
+    </div>
+    <div class="campo"><label for="previa-entrada">Dados de exemplo (JSON)</label><textarea id="previa-entrada" rows="2" spellcheck="false">{"nome": "Ana", "id": 1024, "email": "ana@exemplo.com"}</textarea></div>
+    <iframe id="previa-iframe" class="previa-email" title="Prévia" sandbox></iframe>
+  </dialog>
+
   <dialog id="dialog-login" class="tela-login">
     <div class="tela-login-interno">
       <div class="tela-login-marca">
@@ -616,6 +779,6 @@
   <div id="toast" class="toast oculto" role="status"></div>
 
   <script src="/static/vendor/drawflow.min.js"></script>
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

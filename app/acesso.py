@@ -22,6 +22,10 @@ PERMISSOES: dict[str, str] = {
     "usuarios.gerir": "Gerir usuários, papéis e empresas",
     "auditoria.ver": "Ver auditoria de acessos",
     "webhooks.disparar": "Disparar fluxos por webhook",
+    "marketing.gerir": "Marca do e-mail, descadastros e conversões",
+    "metricas.ver": "Ver métricas por fluxo",
+    "jornadas.gerir": "Ver e tirar contatos das jornadas",
+    "planos.gerir": "Gerir planos e assinaturas (operador do SaaS)",
 }
 
 PERMISSOES_PADRAO = list(PERMISSOES)

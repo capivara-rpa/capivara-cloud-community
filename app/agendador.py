@@ -444,6 +444,18 @@ def _loop() -> None:
             verificar_gatilhos()
         except Exception:
             logger.exception("[agendador] falha ao verificar gatilhos de dados")
+        try:
+            from .jornadas import retomar_vencidas
+
+            retomar_vencidas()
+        except Exception:
+            logger.exception("[agendador] falha ao retomar jornadas")
+        try:
+            from .saas import cobrar_assinaturas
+
+            cobrar_assinaturas()
+        except Exception:
+            logger.exception("[agendador] falha ao gerar cobranças")
 
 
 def iniciar_agendador() -> None:

@@ -200,6 +200,123 @@ CREATE TABLE IF NOT EXISTS intencoes (
     criado_em TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS workflow_versoes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id TEXT NOT NULL,
+    versao INTEGER NOT NULL,
+    nome TEXT NOT NULL,
+    descricao TEXT NOT NULL DEFAULT '',
+    grafo TEXT NOT NULL,
+    autor TEXT,
+    criado_em TEXT NOT NULL,
+    UNIQUE (workflow_id, versao)
+);
+
+CREATE TABLE IF NOT EXISTS esperas (
+    id TEXT PRIMARY KEY,
+    execucao_id TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    no_id TEXT NOT NULL,
+    proximo_no TEXT,
+    contexto TEXT NOT NULL,
+    contato TEXT,
+    sair_se_converteu INTEGER NOT NULL DEFAULT 0,
+    retomar_em TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'aguardando',
+    criado_em TEXT NOT NULL,
+    concluido_em TEXT
+);
+
+CREATE TABLE IF NOT EXISTS envios (
+    id TEXT PRIMARY KEY,
+    workflow_id TEXT,
+    execucao_id TEXT,
+    canal TEXT NOT NULL,
+    contato TEXT NOT NULL,
+    assunto TEXT,
+    provedor_id TEXT,
+    status TEXT NOT NULL DEFAULT 'enviado',
+    erro TEXT,
+    aberturas INTEGER NOT NULL DEFAULT 0,
+    cliques INTEGER NOT NULL DEFAULT 0,
+    primeira_abertura TEXT,
+    primeiro_clique TEXT,
+    criado_em TEXT NOT NULL,
+    atualizado_em TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversoes (
+    id TEXT PRIMARY KEY,
+    contato TEXT NOT NULL,
+    valor REAL NOT NULL DEFAULT 0,
+    workflow_id TEXT,
+    origem TEXT,
+    referencia TEXT,
+    criado_em TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS supressoes (
+    canal TEXT NOT NULL,
+    contato TEXT NOT NULL,
+    motivo TEXT,
+    origem TEXT,
+    criado_em TEXT NOT NULL,
+    PRIMARY KEY (canal, contato)
+);
+
+CREATE TABLE IF NOT EXISTS mensagens_recebidas (
+    id TEXT PRIMARY KEY,
+    canal TEXT NOT NULL,
+    de TEXT NOT NULL,
+    nome TEXT,
+    texto TEXT,
+    tipo TEXT,
+    recebido_em TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS configuracoes (
+    chave TEXT PRIMARY KEY,
+    valor TEXT
+);
+
+CREATE TABLE IF NOT EXISTS planos (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL,
+    preco_mensal REAL NOT NULL DEFAULT 0,
+    limite_execucoes INTEGER,
+    limite_fluxos INTEGER,
+    limite_usuarios INTEGER,
+    ordem INTEGER NOT NULL DEFAULT 0,
+    ativo INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS assinaturas (
+    empresa_id TEXT PRIMARY KEY,
+    plano_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ativa',
+    inicio TEXT NOT NULL,
+    proxima_cobranca TEXT,
+    atualizado_em TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cobrancas (
+    id TEXT PRIMARY KEY,
+    empresa_id TEXT NOT NULL,
+    plano_id TEXT NOT NULL,
+    valor REAL NOT NULL,
+    referencia TEXT NOT NULL,
+    provedor_id TEXT,
+    qr_code TEXT,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    criado_em TEXT NOT NULL,
+    pago_em TEXT,
+    UNIQUE (empresa_id, referencia)
+);
+
+CREATE INDEX IF NOT EXISTS idx_esperas_retomar ON esperas(status, retomar_em);
+CREATE INDEX IF NOT EXISTS idx_envios_workflow ON envios(workflow_id, criado_em);
+CREATE INDEX IF NOT EXISTS idx_envios_provedor ON envios(provedor_id);
+CREATE INDEX IF NOT EXISTS idx_conversoes_contato ON conversoes(contato, criado_em);
 CREATE INDEX IF NOT EXISTS idx_execucoes_inicio ON execucoes(inicio DESC);
 CREATE INDEX IF NOT EXISTS idx_passos_execucao ON passos(execucao_id, id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_proxima ON agendamentos(ativo, proxima_execucao);
@@ -234,12 +351,38 @@ def conectar() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# Colunas novas em tabelas antigas (migração leve: PRAGMA table_info + ALTER TABLE).
+_COLUNAS_EXTRA: dict[str, list[tuple[str, str]]] = {
+    "execucoes": [
+        ("simulacao", "INTEGER NOT NULL DEFAULT 0"),
+        ("reprocessada_de", "TEXT"),
+        ("empresa_id", "TEXT"),
+    ],
+    "workflows": [("empresa_id", "TEXT"), ("versao", "INTEGER NOT NULL DEFAULT 1")],
+    "credenciais": [("empresa_id", "TEXT")],
+}
+
+
+def _migrar(conn: sqlite3.Connection) -> None:
+    for tabela, colunas in _COLUNAS_EXTRA.items():
+        existentes = {linha[1] for linha in conn.execute(f"PRAGMA table_info({tabela})")}
+        for nome, definicao in colunas:
+            if nome not in existentes:
+                conn.execute(f"ALTER TABLE {tabela} ADD COLUMN {nome} {definicao}")
+
+
 def iniciar_banco() -> None:
     with conectar() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(ESQUEMA)
+        _migrar(conn)
     garantir_acessos_padrao()
     garantir_exemplos()
+
+
+def _coluna(linha: sqlite3.Row, nome: str, padrao: Any = None) -> Any:
+    """Valor da coluna, ou ``padrao`` se ela ainda não existir (banco antigo)."""
+    return linha[nome] if nome in linha.keys() else padrao  # noqa: SIM118 - Row: `in` olha valores
 
 
 def _json(valor: Any) -> str:
@@ -264,6 +407,8 @@ def _workflow_da_linha(linha: sqlite3.Row) -> dict[str, Any]:
         "ativo": bool(linha["ativo"]),
         "criado_em": linha["criado_em"],
         "atualizado_em": linha["atualizado_em"],
+        "versao": _coluna(linha, "versao", 1),
+        "empresa_id": _coluna(linha, "empresa_id", None),
     }
 
 
@@ -272,28 +417,40 @@ def criar_workflow(
     descricao: str,
     grafo: dict[str, Any],
     ativo: bool = True,
+    *,
+    empresa_id: str | None = None,
+    autor: str | None = None,
 ) -> dict[str, Any]:
     id_workflow = novo_id()
     momento = agora()
     with conectar() as conn:
         conn.execute(
             """
-            INSERT INTO workflows (id, nome, descricao, grafo, ativo, criado_em, atualizado_em)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO workflows
+                (id, nome, descricao, grafo, ativo, criado_em, atualizado_em, empresa_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (id_workflow, nome, descricao, _json(grafo), int(ativo), momento, momento),
+            (id_workflow, nome, descricao, _json(grafo), int(ativo), momento, momento, empresa_id),
         )
+        _salvar_versao(conn, id_workflow, autor)
         linha = conn.execute(
             "SELECT * FROM workflows WHERE id = ?", (id_workflow,)
         ).fetchone()
     return _workflow_da_linha(linha)
 
 
-def listar_workflows() -> list[dict[str, Any]]:
+def listar_workflows(empresa_id: str | None = None) -> list[dict[str, Any]]:
+    """Todos os fluxos, ou só os de uma empresa (isolamento do modo SaaS)."""
     with conectar() as conn:
-        linhas = conn.execute(
-            "SELECT * FROM workflows ORDER BY atualizado_em DESC"
-        ).fetchall()
+        if empresa_id:
+            linhas = conn.execute(
+                "SELECT * FROM workflows WHERE empresa_id = ? ORDER BY atualizado_em DESC",
+                (empresa_id,),
+            ).fetchall()
+        else:
+            linhas = conn.execute(
+                "SELECT * FROM workflows ORDER BY atualizado_em DESC"
+            ).fetchall()
     return [_workflow_da_linha(linha) for linha in linhas]
 
 
@@ -312,11 +469,17 @@ def atualizar_workflow(
     descricao: str | None = None,
     grafo: dict[str, Any] | None = None,
     ativo: bool | None = None,
+    autor: str | None = None,
 ) -> dict[str, Any] | None:
     atual = obter_workflow(id_workflow)
     if not atual:
         return None
     momento = agora()
+    mudou_conteudo = (
+        (grafo is not None and _json(grafo) != _json(atual["grafo"]))
+        or (nome is not None and nome != atual["nome"])
+        or (descricao is not None and descricao != atual["descricao"])
+    )
     with conectar() as conn:
         conn.execute(
             """
@@ -333,7 +496,64 @@ def atualizar_workflow(
                 id_workflow,
             ),
         )
+        if mudou_conteudo:
+            _salvar_versao(conn, id_workflow, autor)
     return obter_workflow(id_workflow)
+
+
+def _salvar_versao(conn: sqlite3.Connection, workflow_id: str, autor: str | None) -> int:
+    linha = conn.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+    ultima = conn.execute(
+        "SELECT COALESCE(MAX(versao), 0) FROM workflow_versoes WHERE workflow_id = ?",
+        (workflow_id,),
+    ).fetchone()[0]
+    versao = int(ultima) + 1
+    conn.execute(
+        """
+        INSERT INTO workflow_versoes (workflow_id, versao, nome, descricao, grafo, autor, criado_em)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (workflow_id, versao, linha["nome"], linha["descricao"], linha["grafo"], autor, agora()),
+    )
+    conn.execute("UPDATE workflows SET versao = ? WHERE id = ?", (versao, workflow_id))
+    return versao
+
+
+def listar_versoes(workflow_id: str) -> list[dict[str, Any]]:
+    with conectar() as conn:
+        linhas = conn.execute(
+            "SELECT * FROM workflow_versoes WHERE workflow_id = ? ORDER BY versao DESC LIMIT 100",
+            (workflow_id,),
+        ).fetchall()
+    return [
+        {
+            "versao": linha["versao"],
+            "nome": linha["nome"],
+            "autor": linha["autor"],
+            "criado_em": linha["criado_em"],
+            "nos": len(((_carregar_json(linha["grafo"], {}) or {}).get("drawflow") or {})
+                       .get("Home", {}).get("data", {}) or {}),
+        }
+        for linha in linhas
+    ]
+
+
+def obter_versao(workflow_id: str, versao: int) -> dict[str, Any] | None:
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT * FROM workflow_versoes WHERE workflow_id = ? AND versao = ?",
+            (workflow_id, versao),
+        ).fetchone()
+    if not linha:
+        return None
+    return {
+        "versao": linha["versao"],
+        "nome": linha["nome"],
+        "descricao": linha["descricao"],
+        "grafo": _carregar_json(linha["grafo"], {}),
+        "autor": linha["autor"],
+        "criado_em": linha["criado_em"],
+    }
 
 
 def apagar_workflow(id_workflow: str) -> bool:
@@ -347,6 +567,10 @@ def criar_execucao(
     workflow_nome: str,
     gatilho: str,
     entrada: dict[str, Any],
+    *,
+    simulacao: bool = False,
+    reprocessada_de: str | None = None,
+    empresa_id: str | None = None,
 ) -> dict[str, Any]:
     id_execucao = novo_id()
     momento = agora()
@@ -354,10 +578,12 @@ def criar_execucao(
         conn.execute(
             """
             INSERT INTO execucoes
-                (id, workflow_id, workflow_nome, status, gatilho, entrada, inicio)
-            VALUES (?, ?, ?, 'executando', ?, ?, ?)
+                (id, workflow_id, workflow_nome, status, gatilho, entrada, inicio,
+                 simulacao, reprocessada_de, empresa_id)
+            VALUES (?, ?, ?, 'executando', ?, ?, ?, ?, ?, ?)
             """,
-            (id_execucao, workflow_id, workflow_nome, gatilho, _json(entrada), momento),
+            (id_execucao, workflow_id, workflow_nome, gatilho, _json(entrada), momento,
+             int(simulacao), reprocessada_de, empresa_id),
         )
     return {
         "id": id_execucao,
@@ -370,7 +596,14 @@ def criar_execucao(
         "fim": None,
         "duracao_ms": None,
         "erro": None,
+        "simulacao": simulacao,
+        "reprocessada_de": reprocessada_de,
     }
+
+
+def marcar_execucao(id_execucao: str, status: str) -> None:
+    with conectar() as conn:
+        conn.execute("UPDATE execucoes SET status = ? WHERE id = ?", (status, id_execucao))
 
 
 def finalizar_execucao(
@@ -440,14 +673,23 @@ def _execucao_da_linha(linha: sqlite3.Row) -> dict[str, Any]:
         "fim": linha["fim"],
         "duracao_ms": linha["duracao_ms"],
         "erro": linha["erro"],
+        "simulacao": bool(_coluna(linha, "simulacao", 0)),
+        "empresa_id": _coluna(linha, "empresa_id", None),
+        "reprocessada_de": _coluna(linha, "reprocessada_de", None),
     }
 
 
-def listar_execucoes(limite: int = 50) -> list[dict[str, Any]]:
+def listar_execucoes(limite: int = 50, empresa_id: str | None = None) -> list[dict[str, Any]]:
     with conectar() as conn:
-        linhas = conn.execute(
-            "SELECT * FROM execucoes ORDER BY inicio DESC LIMIT ?", (limite,)
-        ).fetchall()
+        if empresa_id:
+            linhas = conn.execute(
+                "SELECT * FROM execucoes WHERE empresa_id = ? ORDER BY inicio DESC LIMIT ?",
+                (empresa_id, limite),
+            ).fetchall()
+        else:
+            linhas = conn.execute(
+                "SELECT * FROM execucoes ORDER BY inicio DESC LIMIT ?", (limite,)
+            ).fetchall()
     return [_execucao_da_linha(linha) for linha in linhas]
 
 
@@ -481,16 +723,18 @@ def obter_execucao(id_execucao: str) -> dict[str, Any] | None:
     return execucao
 
 
-def criar_credencial(nome: str, tipo: str, dados: dict[str, Any]) -> dict[str, Any]:
+def criar_credencial(
+    nome: str, tipo: str, dados: dict[str, Any], *, empresa_id: str | None = None
+) -> dict[str, Any]:
     id_credencial = novo_id()
     momento = agora()
     with conectar() as conn:
         conn.execute(
             """
-            INSERT INTO credenciais (id, nome, tipo, dados, criado_em, atualizado_em)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO credenciais (id, nome, tipo, dados, criado_em, atualizado_em, empresa_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (id_credencial, nome, tipo, cifrar(dados), momento, momento),
+            (id_credencial, nome, tipo, cifrar(dados), momento, momento, empresa_id),
         )
     return {
         "id": id_credencial,
@@ -502,11 +746,17 @@ def criar_credencial(nome: str, tipo: str, dados: dict[str, Any]) -> dict[str, A
     }
 
 
-def listar_credenciais() -> list[dict[str, Any]]:
+def listar_credenciais(empresa_id: str | None = None) -> list[dict[str, Any]]:
     with conectar() as conn:
-        linhas = conn.execute(
-            "SELECT * FROM credenciais ORDER BY nome COLLATE NOCASE"
-        ).fetchall()
+        if empresa_id:
+            linhas = conn.execute(
+                "SELECT * FROM credenciais WHERE empresa_id = ? ORDER BY nome COLLATE NOCASE",
+                (empresa_id,),
+            ).fetchall()
+        else:
+            linhas = conn.execute(
+                "SELECT * FROM credenciais ORDER BY nome COLLATE NOCASE"
+            ).fetchall()
     saida: list[dict[str, Any]] = []
     for linha in linhas:
         try:
@@ -544,14 +794,21 @@ def obter_credencial(nome: str, *, mascarar_dados: bool = True) -> dict[str, Any
         "dados": mascarar(dados) if mascarar_dados else dados,
         "criado_em": linha["criado_em"],
         "atualizado_em": linha["atualizado_em"],
+        "empresa_id": _coluna(linha, "empresa_id", None),
     }
 
 
-def apagar_credencial(id_credencial: str) -> bool:
+def apagar_credencial(id_credencial: str, empresa_id: str | None = None) -> bool:
     with conectar() as conn:
-        cursor = conn.execute(
-            "DELETE FROM credenciais WHERE id = ?", (id_credencial,)
-        )
+        if empresa_id:
+            cursor = conn.execute(
+                "DELETE FROM credenciais WHERE id = ? AND empresa_id = ?",
+                (id_credencial, empresa_id),
+            )
+        else:
+            cursor = conn.execute(
+                "DELETE FROM credenciais WHERE id = ?", (id_credencial,)
+            )
     return cursor.rowcount > 0
 
 

@@ -49,7 +49,7 @@ def test_login_senha_errada_e_sucesso(cliente_anonimo):
     eu = cliente_anonimo.get("/api/auth/me")
     assert eu.status_code == 200
     assert eu.json()["admin"] is True
-    assert len(eu.json()["permissoes"]) == 12
+    assert len(eu.json()["permissoes"]) == 16
 
 
 def test_admin_tem_acesso_a_rotas_protegidas(cliente):

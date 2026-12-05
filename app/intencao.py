@@ -469,7 +469,9 @@ def construir_indice(
     ``excluir=(situacao, frase)`` tira uma frase de exemplo: serve para medir o acerto em
     frases que o motor nunca viu (avaliação "deixa um de fora").
     """
-    from .intencao_frases import FRASES
+    from .intencao_frases import FRASES as FRASES_BASE
+
+    FRASES = {**FRASES_BASE, **modelos_prontos.FRASES_COMUNIDADE}
 
     situacoes: dict[str, dict[str, Any]] = {}
     for modelo in modelos_prontos.MODELOS:

@@ -1258,10 +1258,16 @@ MODELOS: list[dict[str, Any]] = [
     *(_modelo_unico(item) for item in _UNICOS),
 ]
 # Catálogo declarativo (fichas): +110 modelos gerados pelo compilador.
+from .comunidade import carregar as _carregar_comunidade  # noqa: E402
 from .modelos_catalogo import compilar as _compilar  # noqa: E402
 from .modelos_fichas import FICHAS as _FICHAS  # noqa: E402
 
-_MODELOS_FICHAS, _MONTADORES_FICHAS, _ORIGENS_FICHAS = _compilar(_FICHAS)
+# Fichas da comunidade (app/fichas_comunidade/*.json), validadas na carga.
+_FICHAS_COMUNIDADE, FRASES_COMUNIDADE = _carregar_comunidade(
+    ids_existentes={f.id for f in _FICHAS} | {s["id"] for s in _SITUACOES}
+    | {item["id"] for item in _UNICOS}
+)
+_MODELOS_FICHAS, _MONTADORES_FICHAS, _ORIGENS_FICHAS = _compilar([*_FICHAS, *_FICHAS_COMUNIDADE])
 MODELOS.extend(_MODELOS_FICHAS)
 MODELOS.sort(key=lambda modelo: AREAS.index(modelo["area"]))
 _MONTADORES: dict[str, tuple[Callable[..., dict[str, Any]], str]] = {
@@ -1345,7 +1351,14 @@ def montar(modelo_id: str, valores: dict[str, Any]) -> dict[str, Any]:
     return montador(parametros, canal)
 
 
-def usar(modelo_id: str, valores: dict[str, Any], nome: str | None = None) -> dict[str, Any]:
+def usar(
+    modelo_id: str,
+    valores: dict[str, Any],
+    nome: str | None = None,
+    *,
+    empresa_id: str | None = None,
+    autor: str | None = None,
+) -> dict[str, Any]:
     """Cria o fluxo (pausado) a partir do modelo."""
     modelo = MODELOS_POR_ID.get(modelo_id)
     if not modelo:
@@ -1356,7 +1369,9 @@ def usar(modelo_id: str, valores: dict[str, Any], nome: str | None = None) -> di
         f"Criado do modelo '{modelo['titulo']}' ({modelo['canal_nome']}). Rode uma vez para "
         "testar com o registro mais recente e ative o fluxo para o gatilho começar a vigiar."
     )
-    return db.criar_workflow(titulo[:120], descricao, grafo, ativo=False)
+    return db.criar_workflow(
+        titulo[:120], descricao, grafo, ativo=False, empresa_id=empresa_id, autor=autor
+    )
 
 
 # --------------------------------------------------------------------------- banco de exemplo

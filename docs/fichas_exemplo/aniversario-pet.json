@@ -1,0 +1,23 @@
+{
+  "id": "aniversario-pet",
+  "area": "Saúde e serviços",
+  "titulo": "Aniversário do pet",
+  "descricao": "No aniversário do pet, o tutor recebe os parabéns da clínica.",
+  "tabela": ["pets", "Tabela de pets"],
+  "gatilho": {"modo": "agenda", "frequencia": "diario", "hora": "09:00"},
+  "colunas": [["coluna_pet", "Coluna do nome do pet", "nome_pet"]],
+  "assunto": "Parabéns, [coluna_pet]!",
+  "mensagem": "Olá, [nome]!\n\nHoje é um dia especial: parabéns ao [coluna_pet]! Desejamos muita saúde e brincadeira.\n\nUm abraço da equipe.",
+  "whatsapp": ["aniversario_pet", "MARKETING", "Olá, {{1}}! Hoje é aniversário do {{2}}. Parabéns de toda a equipe!", ["[nome]", "[coluna_pet]"]],
+  "passo": "Todo dia às 9h, aniversariantes do dia",
+  "frases": [
+    "mandar parabéns no aniversário do pet",
+    "avisar o tutor no dia do aniversário do cachorro",
+    "mensagem de feliz aniversário para o gato do cliente",
+    "lembrar o aniversário dos pets dos clientes da clínica",
+    "parabenizar o dono quando o bichinho fizer aniversário",
+    "enviar zap de parabéns pro pet aniversariante",
+    "email automático de aniversário do animal"
+  ],
+  "autor": "capivara-rpa"
+}
