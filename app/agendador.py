@@ -438,6 +438,12 @@ def _loop() -> None:
             verificar_agendamentos()
         except Exception:
             logger.exception("[agendador] falha ao verificar agendamentos")
+        try:
+            from .gatilhos import verificar_gatilhos
+
+            verificar_gatilhos()
+        except Exception:
+            logger.exception("[agendador] falha ao verificar gatilhos de dados")
 
 
 def iniciar_agendador() -> None:

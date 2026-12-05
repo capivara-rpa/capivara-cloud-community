@@ -15,6 +15,38 @@ aparece quando `acao` é `enviar`).
 | --- | --- | --- |
 | `gatilho_manual` | Início manual | Botão **Rodar** no editor |
 | `gatilho_webhook` | Webhook | `POST /api/webhooks/{id}` com JSON |
+| `gatilho_banco` | Banco de dados | Vigia uma tabela (polling): novo registro, registro alterado, X dias sem atividade ou consulta própria |
+| `gatilho_planilha` | Planilha | Vigia Google Sheets ou Excel: linha nova ou linha alterada |
+
+### Gatilhos de dados (estilo Zapier)
+
+O agendador verifica, no intervalo de cada gatilho (padrão 5 min), os fluxos **ativos**
+cujo primeiro nó é `gatilho_banco` ou `gatilho_planilha`. Cada registro encontrado dispara
+uma execução com o registro em `{{ entrada.coluna }}` (`NULL` chega como texto vazio).
+
+| Modo | O que dispara | Progresso guardado |
+| --- | --- | --- |
+| `novo_registro` | Linhas com `coluna_controle` (id ou data de criação) maior que a última vista | maior valor visto |
+| `registro_alterado` | Linhas com `coluna_data` mais nova; com `coluna_observada`, só quando ela muda (anterior em `{{ entrada._anterior }}`) | data + chave, e o valor por chave |
+| `sem_atividade` | Clientes cujo último registro (ex.: pedido) completou `dias_sem_atividade`; junta a tabela de clientes | último registro por cliente (dispara 1 vez por ciclo) |
+| `prazo` | A data de `coluna_data` está chegando (`antes`, ex.: vence em 3 dias) ou já passou (`depois`, ex.: vencida há 1 dia), com filtro opcional (`filtro_coluna = filtro_valor`); a data formatada chega em `{{ entrada.data_prazo }}` | data por chave (dispara 1 vez por data) |
+| `consulta` | Linhas novas ou alteradas de um `SELECT` próprio, por `chave` | hash da linha por chave |
+| `nova_linha` / `linha_alterada` | Planilha (Google Sheets ou Excel em `data/output`) | número da linha / hash por chave |
+
+- Na **1ª verificação** o gatilho só marca o ponto de partida (não dispara para o que já
+  existe), salvo `processar_existentes`. Em `sem_atividade`, sem essa opção, só entra quem
+  virou inativo nos últimos 7 dias (não dispara para a base inteira).
+- `ignorar_sem` pula registros com a coluna vazia (ex.: cliente sem e-mail).
+- `filtro_coluna`/`filtro_valor` (modos `novo_registro` e `prazo`) restringem a um valor, ex.:
+  `status = aberto`. Em `prazo`/`depois`, sem `processar_existentes`, só entra o que venceu
+  o prazo nos últimos 7 dias.
+- `janela_envio` (`09:00-20:00`) adia os disparos fora do horário.
+- Mudou o que é vigiado (tabela, modo, colunas), o progresso recomeça; intervalo, janela e
+  limite não reiniciam. O estado fica nas tabelas `gatilhos` e `gatilhos_vistos`.
+- Rodar o fluxo à mão (▶ Rodar) usa o registro mais recente como amostra.
+- Bancos: PostgreSQL, MySQL/MariaDB, SQL Server (`pip install 'capivara-cloud[bancos]'`) e
+  SQLite (só arquivos dentro da pasta de dados). Hosts locais/privados seguem a regra de
+  SSRF. Nomes de tabela/coluna são validados e citados; valores vão como parâmetros.
 
 ## Ações
 
@@ -33,7 +65,8 @@ aparece quando `acao` é `enviar`).
 | `github` | GitHub | `github` | Cria issue |
 | `stripe` | Stripe | `stripe` | Cria PaymentIntent |
 | `openai` | OpenAI | `openai` | Chat Completions |
-| `whatsapp` | WhatsApp Cloud | `whatsapp` | Mensagem de texto |
+| `whatsapp` | WhatsApp Cloud | `whatsapp` | API oficial da Meta: template aprovado (com variáveis) ou texto livre dentro da janela de 24h |
+| `banco_dados` | Banco de dados | `banco` | Consultar (SELECT com `?`), buscar registro, executar comando, listar tabelas e colunas |
 
 ### Microsoft 365 (Microsoft Graph)
 
@@ -471,9 +504,32 @@ O token pode estar restrito a IPs no painel (erro `401 IP não configurado`).
 ```json
 {
   "token": "EAAG...",
-  "phone_number_id": "123456789"
+  "phone_number_id": "123456789",
+  "versao_api": "v23.0"
 }
 ```
+
+Use um token de **usuário do sistema** (System User) do Business Manager, que não expira.
+Fora da janela de 24h desde a última mensagem do cliente, a Meta só aceita **template
+aprovado** (`acao: template`, `template`, `idioma`, `parametros` um por linha para
+`{{1}}`, `{{2}}`...). O número é normalizado para `55DDDNÚMERO` quando brasileiro.
+
+### Banco de dados
+
+```json
+{
+  "tipo": "postgresql",
+  "host": "db.minhaloja.com.br",
+  "porta": 5432,
+  "banco": "loja",
+  "usuario": "capivara_leitura",
+  "senha": "segredo",
+  "ssl": "prefer"
+}
+```
+
+`tipo`: `postgresql`, `mysql`, `sqlserver` ou `sqlite` (`{"tipo": "sqlite", "arquivo":
+"bancos/loja.db"}`, relativo à pasta de dados). Prefira um usuário só de leitura.
 
 ## Adicionar um conector
 

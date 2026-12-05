@@ -82,3 +82,11 @@ def validar_url(url: str) -> None:
         return
     if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
         raise ValueError("IP privado bloqueado por segurança (SSRF).")
+
+
+def validar_host(host: str) -> None:
+    """Mesma regra da URL para hosts de banco de dados (bloqueia rede interna)."""
+    host = str(host or "").strip().lower().strip("[]")
+    if not host:
+        raise ValueError("Informe o host do banco de dados.")
+    validar_url(f"https://{host}" if ":" not in host else f"https://[{host}]")

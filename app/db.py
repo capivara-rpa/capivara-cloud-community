@@ -167,6 +167,39 @@ CREATE TABLE IF NOT EXISTS auditoria (
     criado_em TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS gatilhos (
+    workflow_id TEXT PRIMARY KEY,
+    no_id TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    assinatura TEXT NOT NULL,
+    cursor TEXT,
+    iniciado INTEGER NOT NULL DEFAULT 0,
+    proxima_verificacao TEXT NOT NULL,
+    ultima_verificacao TEXT,
+    ultimo_erro TEXT,
+    disparos INTEGER NOT NULL DEFAULT 0,
+    erros INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS gatilhos_vistos (
+    workflow_id TEXT NOT NULL,
+    chave TEXT NOT NULL,
+    valor TEXT NOT NULL,
+    visto_em TEXT NOT NULL,
+    PRIMARY KEY (workflow_id, chave),
+    FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS intencoes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    texto TEXT NOT NULL,
+    confianca TEXT NOT NULL,
+    sugestao TEXT,
+    pontos REAL,
+    criado_em TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_execucoes_inicio ON execucoes(inicio DESC);
 CREATE INDEX IF NOT EXISTS idx_passos_execucao ON passos(execucao_id, id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_proxima ON agendamentos(ativo, proxima_execucao);
@@ -795,6 +828,182 @@ def apagar_congelamento(id_congelamento: str) -> bool:
             "DELETE FROM congelamentos WHERE id = ?", (id_congelamento,)
         )
     return cursor.rowcount > 0
+
+
+def _gatilho_da_linha(linha: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "workflow_id": linha["workflow_id"],
+        "no_id": linha["no_id"],
+        "tipo": linha["tipo"],
+        "assinatura": linha["assinatura"],
+        "cursor": _carregar_json(linha["cursor"], None),
+        "iniciado": bool(linha["iniciado"]),
+        "proxima_verificacao": linha["proxima_verificacao"],
+        "ultima_verificacao": linha["ultima_verificacao"],
+        "ultimo_erro": linha["ultimo_erro"],
+        "disparos": linha["disparos"],
+        "erros": linha["erros"],
+    }
+
+
+def obter_gatilho(workflow_id: str) -> dict[str, Any] | None:
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT * FROM gatilhos WHERE workflow_id = ?", (workflow_id,)
+        ).fetchone()
+    return _gatilho_da_linha(linha) if linha else None
+
+
+def listar_gatilhos() -> list[dict[str, Any]]:
+    with conectar() as conn:
+        linhas = conn.execute("SELECT * FROM gatilhos").fetchall()
+    return [_gatilho_da_linha(linha) for linha in linhas]
+
+
+def sincronizar_gatilho(
+    workflow_id: str,
+    no_id: str,
+    tipo: str,
+    assinatura: str,
+    proxima: str,
+) -> dict[str, Any]:
+    """Cria o estado do gatilho ou recomeça do zero se a configuração mudou."""
+    with conectar() as conn:
+        atual = conn.execute(
+            "SELECT assinatura FROM gatilhos WHERE workflow_id = ?", (workflow_id,)
+        ).fetchone()
+        if atual is None:
+            conn.execute(
+                """
+                INSERT INTO gatilhos (workflow_id, no_id, tipo, assinatura, proxima_verificacao)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (workflow_id, no_id, tipo, assinatura, proxima),
+            )
+        elif atual["assinatura"] != assinatura:
+            conn.execute(
+                """
+                UPDATE gatilhos
+                   SET no_id = ?, tipo = ?, assinatura = ?, cursor = NULL, iniciado = 0,
+                       proxima_verificacao = ?, ultimo_erro = NULL
+                 WHERE workflow_id = ?
+                """,
+                (no_id, tipo, assinatura, proxima, workflow_id),
+            )
+            conn.execute("DELETE FROM gatilhos_vistos WHERE workflow_id = ?", (workflow_id,))
+    return obter_gatilho(workflow_id) or {}
+
+
+def reservar_gatilho(workflow_id: str, proxima_anterior: str, proxima_seguinte: str) -> bool:
+    with conectar() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE gatilhos SET proxima_verificacao = ?, ultima_verificacao = ?
+             WHERE workflow_id = ? AND proxima_verificacao = ?
+            """,
+            (proxima_seguinte, agora(), workflow_id, proxima_anterior),
+        )
+    return cursor.rowcount > 0
+
+
+def salvar_cursor_gatilho(workflow_id: str, cursor_valor: Any) -> None:
+    with conectar() as conn:
+        conn.execute(
+            "UPDATE gatilhos SET cursor = ?, iniciado = 1 WHERE workflow_id = ?",
+            (_json(cursor_valor), workflow_id),
+        )
+
+
+def registrar_verificacao_gatilho(
+    workflow_id: str, *, disparos: int = 0, erros: int = 0, erro: str | None = None
+) -> None:
+    with conectar() as conn:
+        conn.execute(
+            """
+            UPDATE gatilhos
+               SET disparos = disparos + ?, erros = erros + ?, ultimo_erro = ?,
+                   ultima_verificacao = ?
+             WHERE workflow_id = ?
+            """,
+            (disparos, erros, erro, agora(), workflow_id),
+        )
+
+
+def reiniciar_gatilho(workflow_id: str, proxima: str) -> bool:
+    with conectar() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE gatilhos
+               SET cursor = NULL, iniciado = 0, ultimo_erro = NULL, proxima_verificacao = ?
+             WHERE workflow_id = ?
+            """,
+            (proxima, workflow_id),
+        )
+        conn.execute("DELETE FROM gatilhos_vistos WHERE workflow_id = ?", (workflow_id,))
+    return cursor.rowcount > 0
+
+
+def apagar_gatilho(workflow_id: str) -> None:
+    with conectar() as conn:
+        conn.execute("DELETE FROM gatilhos WHERE workflow_id = ?", (workflow_id,))
+        conn.execute("DELETE FROM gatilhos_vistos WHERE workflow_id = ?", (workflow_id,))
+
+
+def vistos_do_gatilho(workflow_id: str, chaves: list[str]) -> dict[str, str]:
+    if not chaves:
+        return {}
+    resultado: dict[str, str] = {}
+    with conectar() as conn:
+        for inicio in range(0, len(chaves), 500):
+            lote = chaves[inicio : inicio + 500]
+            marcas = ",".join("?" for _ in lote)
+            for linha in conn.execute(
+                f"SELECT chave, valor FROM gatilhos_vistos "
+                f"WHERE workflow_id = ? AND chave IN ({marcas})",
+                (workflow_id, *lote),
+            ):
+                resultado[linha["chave"]] = linha["valor"]
+    return resultado
+
+
+def marcar_vistos_gatilho(workflow_id: str, pares: list[tuple[str, str]]) -> None:
+    if not pares:
+        return
+    momento = agora()
+    with conectar() as conn:
+        conn.executemany(
+            """
+            INSERT INTO gatilhos_vistos (workflow_id, chave, valor, visto_em)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(workflow_id, chave) DO UPDATE SET valor = excluded.valor,
+                                                         visto_em = excluded.visto_em
+            """,
+            [(workflow_id, chave, valor, momento) for chave, valor in pares],
+        )
+
+
+def registrar_intencao(
+    texto: str, confianca: str, sugestao: str | None, pontos: float | None
+) -> None:
+    """Guarda o que as pessoas descrevem: as frases não entendidas viram fichas novas."""
+    with conectar() as conn:
+        conn.execute(
+            "INSERT INTO intencoes (texto, confianca, sugestao, pontos, criado_em) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (texto[:500], confianca, sugestao, pontos, agora()),
+        )
+
+
+def listar_intencoes(limite: int = 100, confianca: str | None = None) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM intencoes"
+    parametros: list[Any] = []
+    if confianca:
+        sql += " WHERE confianca = ?"
+        parametros.append(confianca)
+    sql += " ORDER BY id DESC LIMIT ?"
+    parametros.append(limite)
+    with conectar() as conn:
+        return [dict(linha) for linha in conn.execute(sql, parametros).fetchall()]
 
 
 def estatisticas() -> dict[str, Any]:

@@ -113,6 +113,10 @@ def executar_workflow(
         relogio = time.perf_counter()
         try:
             saida = executar(no["tipo"], no["config"], contexto)
+            if saida.get("amostra") and not contexto["entrada"]:
+                # Gatilho de dados rodado à mão: o registro de amostra vira a entrada.
+                contexto["entrada"] = saida.get("entrada") or {}
+                contexto["gatilho"]["body"] = contexto["entrada"]
             duracao = int((time.perf_counter() - relogio) * 1000)
             contexto["passos"][atual] = saida
             contexto["ultimo"] = saida

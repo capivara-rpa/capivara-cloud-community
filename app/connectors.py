@@ -26,11 +26,16 @@ from urllib.parse import quote, urlparse
 import httpx
 from openpyxl import Workbook, load_workbook
 
+from .bancos import CONECTOR as CONECTOR_BANCO
+from .bancos import executar_banco
 from .config import PASTA_DADOS, PASTA_SAIDAS, RAIZ
 from .db import obter_credencial
 from .funcoes import CONECTORES as CONECTORES_FUNCOES
 from .funcoes import TIPOS as TIPOS_FUNCOES
 from .funcoes import executar_funcao
+from .gatilhos import CONECTORES as CONECTORES_GATILHOS
+from .gatilhos import TIPOS_SENTINELA
+from .gatilhos import amostra as amostra_gatilho
 from .oracle import CONECTOR as CONECTOR_ORACLE
 from .oracle import executar_oracle
 from .pushinpay import CONECTOR as CONECTOR_PUSHINPAY
@@ -40,6 +45,8 @@ from .sap_s4 import executar_sap_s4
 from .template import json_ou_texto, obter_caminho, resolver_template, validar_url
 from .totvs import CONECTOR as CONECTOR_TOTVS
 from .totvs import executar_totvs
+
+WHATSAPP_VERSAO_PADRAO = "v23.0"
 
 
 def _campo(
@@ -630,17 +637,70 @@ CATALOGO: list[dict[str, Any]] = [
         "categoria": "Ações",
         "icone": "W",
         "cor": "#25D366",
-        "descricao": "Envia texto pela WhatsApp Cloud API (Meta).",
-        "docs": "https://developers.facebook.com/docs/whatsapp/cloud-api/reference",
+        "descricao": (
+            "API oficial da Meta (WhatsApp Cloud API). Para falar primeiro com o cliente, "
+            "use um template aprovado; texto livre só vale até 24h após a última mensagem dele."
+        ),
+        "docs": "https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-message-templates",
         "entradas": 1,
         "saidas": 1,
         "credencial_tipo": "whatsapp",
-        "modelo_credencial": {"token": "EAAG...", "phone_number_id": "1234567890"},
+        "modelo_credencial": {
+            "token": "EAAG...",
+            "phone_number_id": "1234567890",
+            "versao_api": WHATSAPP_VERSAO_PADRAO,
+        },
         "campos": [
             _campo("credencial", "Credencial WhatsApp", "credencial", obrigatorio=True),
-            _campo("phone_number_id", "Phone Number ID"),
-            _campo("para", "Para", placeholder="5511999999999", obrigatorio=True),
-            _campo("texto", "Texto", "textarea", obrigatorio=True),
+            _campo(
+                "acao",
+                "Tipo de mensagem",
+                "select",
+                opcoes=["template", "texto"],
+                padrao="template",
+                ajuda="template: mensagem aprovada no WhatsApp Manager (obrigatória fora das 24h).",
+            ),
+            _campo(
+                "phone_number_id",
+                "Phone Number ID",
+                ajuda="Opcional: se vazio, usa o da credencial.",
+            ),
+            _campo("para", "Para", placeholder="{{ entrada.telefone }}", obrigatorio=True),
+            _campo(
+                "normalizar_br",
+                "Número brasileiro (adiciona 55)",
+                "checkbox",
+                padrao=True,
+            ),
+            _campo(
+                "template",
+                "Nome do template",
+                placeholder="boas_vindas",
+                obrigatorio=True,
+                mostrar_se={"acao": ["template"]},
+            ),
+            _campo(
+                "idioma",
+                "Idioma do template",
+                placeholder="pt_BR",
+                padrao="pt_BR",
+                mostrar_se={"acao": ["template"]},
+            ),
+            _campo(
+                "parametros",
+                "Variáveis do template",
+                "textarea",
+                placeholder="{{ entrada.nome }}\n{{ entrada.id }}",
+                ajuda="Uma por linha, na ordem {{1}}, {{2}}... do corpo do template.",
+                mostrar_se={"acao": ["template"]},
+            ),
+            _campo(
+                "texto",
+                "Texto",
+                "textarea",
+                obrigatorio=True,
+                mostrar_se={"acao": ["texto"]},
+            ),
         ],
     },
     {
@@ -1889,6 +1949,8 @@ CATALOGO.extend(
         },
     ]
 )
+CATALOGO[2:2] = CONECTORES_GATILHOS
+CATALOGO.append(CONECTOR_BANCO)
 CATALOGO.append(CONECTOR_SAP_S4)
 CATALOGO.append(CONECTOR_ORACLE)
 CATALOGO.append(CONECTOR_TOTVS)
@@ -2203,13 +2265,29 @@ def _smtp_conectar(cred: dict[str, Any]) -> smtplib.SMTP:
     if not host or not usuario:
         raise ValueError("Credencial de e-mail precisa de host e usuário.")
     contexto = ssl.create_default_context()
-    if porta == 465 or cred.get("ssl"):
-        smtp: smtplib.SMTP = smtplib.SMTP_SSL(host, porta, context=contexto, timeout=20)
-    else:
-        smtp = smtplib.SMTP(host, porta, timeout=20)
-        if cred.get("tls", True):
-            smtp.starttls(context=contexto)
-    smtp.login(usuario, senha)
+    try:
+        if porta == 465 or cred.get("ssl"):
+            smtp: smtplib.SMTP = smtplib.SMTP_SSL(host, porta, context=contexto, timeout=20)
+        else:
+            smtp = smtplib.SMTP(host, porta, timeout=20)
+            if cred.get("tls", True):
+                smtp.starttls(context=contexto)
+    except (OSError, smtplib.SMTPException) as exc:
+        motivo = str(exc) or type(exc).__name__
+        if isinstance(exc, TimeoutError):
+            motivo = "tempo esgotado"
+        raise ValueError(
+            f"Não foi possível conectar ao servidor de e-mail {host}:{porta} ({motivo}). "
+            "Confira host e porta na credencial (ex.: smtp.gmail.com:587)."
+        ) from exc
+    try:
+        smtp.login(usuario, senha)
+    except smtplib.SMTPAuthenticationError as exc:
+        smtp.close()
+        raise ValueError(
+            f"O servidor {host} recusou usuário/senha de {usuario}. No Gmail, use uma "
+            "senha de app (Conta Google › Segurança › Senhas de app)."
+        ) from exc
     return smtp
 
 
@@ -2811,27 +2889,97 @@ def _openai(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def numero_whatsapp(valor: Any, normalizar_br: bool = True) -> str:
+    """Só dígitos, no formato internacional (55 + DDD + número quando brasileiro)."""
+    digitos = re.sub(r"\D", "", str(valor or ""))
+    if normalizar_br and len(digitos) in (10, 11) and not digitos.startswith("55"):
+        digitos = f"55{digitos}"
+    if not 10 <= len(digitos) <= 15:
+        raise ValueError(f"Telefone inválido para WhatsApp: '{valor}'.")
+    return digitos
+
+
+def _parametros_template(valor: Any) -> list[str]:
+    if isinstance(valor, list):
+        itens = valor
+    else:
+        texto = str(valor or "").strip()
+        dados = json_ou_texto(texto, None) if texto.startswith("[") else None
+        itens = dados if isinstance(dados, list) else texto.splitlines()
+    # A Meta recusa variável vazia; um traço mantém a mensagem legível.
+    return [str(item).strip() or "-" for item in itens if item is not None]
+
+
 def _whatsapp(config: dict[str, Any]) -> dict[str, Any]:
     cred = _credencial(config.get("credencial"))
     token = str(cred.get("token") or cred.get("access_token") or "")
     phone_id = str(config.get("phone_number_id") or cred.get("phone_number_id") or "")
     if not token or not phone_id:
         raise ValueError("Informe token e phone_number_id do WhatsApp.")
+    versao = str(cred.get("versao_api") or WHATSAPP_VERSAO_PADRAO).strip()
+    if not re.fullmatch(r"v\d+\.\d+", versao):
+        raise ValueError("versao_api do WhatsApp deve ser como v23.0.")
+    normalizar = config.get("normalizar_br")
+    para = numero_whatsapp(
+        config.get("para"), True if normalizar in (None, "") else _booleano(normalizar)
+    )
+    acao = str(config.get("acao") or "texto").lower()
+    corpo: dict[str, Any] = {"messaging_product": "whatsapp", "to": para}
+    if acao == "template":
+        nome = str(config.get("template") or "").strip()
+        if not nome:
+            raise ValueError("Informe o nome do template aprovado no WhatsApp Manager.")
+        template: dict[str, Any] = {
+            "name": nome,
+            "language": {"code": str(config.get("idioma") or "pt_BR").strip()},
+        }
+        parametros = _parametros_template(config.get("parametros"))
+        if parametros:
+            template["components"] = [
+                {
+                    "type": "body",
+                    "parameters": [{"type": "text", "text": item} for item in parametros],
+                }
+            ]
+        corpo.update(type="template", template=template)
+    elif acao == "texto":
+        texto = str(config.get("texto") or "").strip()
+        if not texto:
+            raise ValueError("Informe o texto da mensagem.")
+        corpo.update(type="text", text={"body": texto})
+    else:
+        raise ValueError(f"Tipo de mensagem desconhecido: {acao}")
     resposta = httpx.post(
-        f"https://graph.facebook.com/v20.0/{phone_id}/messages",
+        f"https://graph.facebook.com/{versao}/{phone_id}/messages",
         headers={"Authorization": f"Bearer {token}"},
-        json={
-            "messaging_product": "whatsapp",
-            "to": str(config.get("para") or ""),
-            "type": "text",
-            "text": {"body": str(config.get("texto") or "")},
-        },
+        json=corpo,
         timeout=30,
     )
-    resposta.raise_for_status()
-    dados = resposta.json()
+    try:
+        dados = resposta.json()
+    except ValueError:
+        dados = {}
+    if resposta.status_code >= 400:
+        erro = (dados or {}).get("error") or {}
+        codigo = erro.get("code")
+        detalhe = (erro.get("error_data") or {}).get("details") or erro.get("message")
+        dica = ""
+        if codigo == 131047:
+            dica = " Passaram 24h da última mensagem do cliente: use um template aprovado."
+        elif codigo == 132001:
+            dica = " Confira o nome e o idioma do template no WhatsApp Manager."
+        raise ValueError(
+            f"WhatsApp recusou ({codigo or resposta.status_code}): "
+            f"{detalhe or resposta.text[:300]}.{dica}"
+        )
     mensagens = dados.get("messages", [])
-    return {"enviado": True, "id": mensagens[0].get("id") if mensagens else None}
+    return {
+        "enviado": True,
+        "id": mensagens[0].get("id") if mensagens else None,
+        "status": mensagens[0].get("message_status") if mensagens else None,
+        "para": para,
+        "tipo": acao,
+    }
 
 
 def _condicao(config: dict[str, Any]) -> dict[str, Any]:
@@ -4317,6 +4465,14 @@ def executar(tipo: str, config: dict[str, Any], contexto: dict[str, Any]) -> dic
     config = resolver_template(config, contexto)
     if tipo in {"gatilho_manual", "gatilho_webhook"}:
         return {"gatilho": tipo, "entrada": contexto.get("entrada", {})}
+    if tipo in TIPOS_SENTINELA:
+        entrada = contexto.get("entrada") or {}
+        if entrada:
+            return {"gatilho": tipo, "entrada": entrada}
+        # Rodado à mão: usa o registro mais recente como amostra para testar o fluxo.
+        return {"gatilho": tipo, "entrada": amostra_gatilho(tipo, config), "amostra": True}
+    if tipo == "banco_dados":
+        return executar_banco(config, _credencial(config.get("credencial")))
     if tipo == "http":
         return _http(config)
     if tipo == "email":

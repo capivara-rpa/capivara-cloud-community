@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import acesso, agendador, db
+from . import acesso, agendador, bancos, db, gatilhos, intencao, modelos_prontos
 from .acesso import PERMISSOES
 from .config import (
     COOKIE_SESSAO,
@@ -27,12 +27,16 @@ from .exemplos import grafo_novo
 from .schemas import (
     AgendamentoAtualizacao,
     AgendamentoEntrada,
+    BancoColunas,
+    BancoTabelas,
     CongelamentoAtivo,
     CongelamentoEntrada,
     CredencialEntrada,
     EmpresaEntrada,
     ExecucaoEntrada,
+    IntencaoEntrada,
     LoginEntrada,
+    ModeloUso,
     PapelEntrada,
     PapelPermissoes,
     PapelUsuario,
@@ -69,6 +73,8 @@ app = FastAPI(
         {"name": "Credenciais", "description": "Segredos cifrados em repouso."},
         {"name": "Agendamentos", "description": "Execuções recorrentes de fluxos."},
         {"name": "Congelamentos", "description": "Janelas que pausam disparos automáticos."},
+        {"name": "Gatilhos", "description": "Gatilhos que vigiam banco de dados e planilhas."},
+        {"name": "Modelos", "description": "Modelos de fluxo (templates)."},
         {"name": "Acessos", "description": "Login, usuários, papéis e auditoria."},
     ],
 )
@@ -794,6 +800,171 @@ def executar_agendamento(id_agendamento: str) -> dict[str, Any]:
     try:
         return agendador.executar_agendamento(agendamento)
     except (ValueError, ErroWorkflow) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- gatilhos de dados
+
+
+def _credencial_banco(nome: str) -> dict[str, Any]:
+    registro = db.obter_credencial(nome, mascarar_dados=False)
+    if not registro:
+        raise HTTPException(status_code=404, detail=f"Credencial '{nome}' não encontrada.")
+    if registro.get("tipo") != "banco":
+        raise HTTPException(status_code=400, detail="Escolha uma credencial do tipo banco.")
+    return registro.get("dados", {})
+
+
+@app.post(
+    "/api/bancos/tabelas",
+    tags=["Gatilhos"],
+    summary="Lista as tabelas de uma conexão de banco",
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
+def listar_tabelas_banco(entrada: BancoTabelas) -> dict[str, Any]:
+    try:
+        tabelas = bancos.listar_tabelas(_credencial_banco(entrada.credencial))
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - erro do banco vira mensagem para a tela
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"tabelas": tabelas}
+
+
+@app.post(
+    "/api/bancos/colunas",
+    tags=["Gatilhos"],
+    summary="Lista as colunas de uma tabela",
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
+def listar_colunas_banco(entrada: BancoColunas) -> dict[str, Any]:
+    try:
+        colunas = bancos.listar_colunas(_credencial_banco(entrada.credencial), entrada.tabela)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"colunas": colunas}
+
+
+@app.get(
+    "/api/gatilhos",
+    tags=["Gatilhos"],
+    summary="Fluxos com gatilho de dados e o estado de cada um",
+    dependencies=[Depends(acesso.exigir("workflows.ver"))],
+)
+def listar_gatilhos() -> list[dict[str, Any]]:
+    return gatilhos.listar_status()
+
+
+@app.post(
+    "/api/gatilhos/verificar",
+    tags=["Gatilhos"],
+    summary="Verifica agora os gatilhos devidos",
+    dependencies=[Depends(acesso.exigir("workflows.executar"))],
+)
+def verificar_gatilhos() -> dict[str, int]:
+    return gatilhos.verificar_gatilhos()
+
+
+@app.post(
+    "/api/gatilhos/{id_workflow}/verificar",
+    tags=["Gatilhos"],
+    summary="Verifica o gatilho de um fluxo agora (mesmo pausado)",
+    dependencies=[Depends(acesso.exigir("workflows.executar"))],
+)
+def verificar_gatilho(id_workflow: str) -> dict[str, Any]:
+    workflow = db.obter_workflow(id_workflow)
+    if not workflow or not gatilhos.no_sentinela(workflow):
+        raise HTTPException(status_code=404, detail="Fluxo com gatilho de dados não encontrado.")
+    contadores = gatilhos.verificar_gatilhos(id_workflow)
+    estado = db.obter_gatilho(id_workflow) or {}
+    return {**contadores, "ultimo_erro": estado.get("ultimo_erro")}
+
+
+@app.post(
+    "/api/gatilhos/{id_workflow}/reiniciar",
+    tags=["Gatilhos"],
+    summary="Recomeça o gatilho (novo ponto de partida)",
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
+def reiniciar_gatilho(id_workflow: str) -> dict[str, Any]:
+    if not gatilhos.reiniciar(id_workflow):
+        raise HTTPException(status_code=404, detail="Este fluxo ainda não tem estado de gatilho.")
+    return {"reiniciado": True, "id": id_workflow}
+
+
+# --------------------------------------------------------------------------- modelos prontos
+
+
+@app.get(
+    "/api/modelos",
+    tags=["Modelos"],
+    summary="Lista os modelos",
+    dependencies=[Depends(acesso.exigir("workflows.ver"))],
+)
+def listar_modelos() -> list[dict[str, Any]]:
+    return modelos_prontos.MODELOS
+
+
+@app.post(
+    "/api/intencao",
+    tags=["Modelos"],
+    summary="Entende uma descrição e sugere modelos (sem IA, por palavras-chave)",
+    dependencies=[Depends(acesso.exigir("workflows.ver"))],
+)
+def entender_intencao(entrada: IntencaoEntrada) -> dict[str, Any]:
+    resultado = intencao.sugerir(entrada.texto)
+    melhor = resultado["sugestoes"][0] if resultado["sugestoes"] else None
+    db.registrar_intencao(
+        entrada.texto,
+        resultado["confianca"],
+        melhor["recomendado"] if melhor else None,
+        melhor["pontos"] if melhor else None,
+    )
+    return resultado
+
+
+@app.get(
+    "/api/intencoes",
+    tags=["Modelos"],
+    summary="Descrições recebidas (filtre por confiança=baixa para achar modelos que faltam)",
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
+def listar_intencoes(
+    limite: int = Query(default=100, ge=1, le=500),
+    confianca: str | None = Query(default=None, pattern="^(alta|media|baixa)$"),
+) -> list[dict[str, Any]]:
+    return db.listar_intencoes(limite, confianca)
+
+
+@app.post(
+    "/api/modelos/banco-exemplo",
+    tags=["Modelos"],
+    summary="Cria uma loja SQLite de exemplo e a credencial para testar os modelos",
+    status_code=201,
+    dependencies=[
+        Depends(acesso.exigir("workflows.gerir")),
+        Depends(acesso.exigir("credenciais.gerir")),
+    ],
+)
+def criar_banco_exemplo() -> dict[str, Any]:
+    return modelos_prontos.criar_banco_exemplo()
+
+
+@app.post(
+    "/api/modelos/{id_modelo}/usar",
+    tags=["Modelos"],
+    summary="Cria um fluxo (pausado) a partir do modelo",
+    status_code=201,
+    dependencies=[Depends(acesso.exigir("workflows.gerir"))],
+)
+def usar_modelo(id_modelo: str, entrada: ModeloUso) -> dict[str, Any]:
+    try:
+        return modelos_prontos.usar(id_modelo, entrada.parametros, entrada.nome)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Modelo não encontrado.") from exc
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

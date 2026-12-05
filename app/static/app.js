@@ -26,7 +26,16 @@ const estado = {
   empresas: [],
   auditoria: [],
   papelEditando: null,
+  modelosProntos: [],
+  filtroCanalModelo: "",
+  filtroAreaModelo: "",
+  buscaModelo: "",
+  modeloAtual: null,
+  gatilhos: [],
+  cacheBanco: {},
 };
+
+const GATILHOS_DE_DADOS = ["gatilho_banco", "gatilho_planilha"];
 
 let VIEW_ATUAL = "dashboard";
 let toastTimer = null;
@@ -34,6 +43,7 @@ let toastTimer = null;
 const PERMISSAO_POR_VIEW = {
   dashboard: "painel.ver",
   fluxos: "workflows.ver",
+  modelos: "workflows.ver",
   execucoes: "execucoes.ver",
   agendamentos: "agendamentos.ver",
   conexoes: null,
@@ -43,8 +53,9 @@ const PERMISSAO_POR_VIEW = {
 };
 
 const TITULOS = {
-  dashboard: ["Visão geral", "Seu centro de automação de APIs, em português."],
+  dashboard: ["Visão geral", "Descreva o que precisa, use um modelo e acompanhe as execuções."],
   fluxos: ["Fluxos", "Monte o fluxo no canvas e configure cada bloco."],
+  modelos: ["Modelos", "Fluxos prontos para vendas, financeiro, atendimento, saúde, educação, imóveis, logística, RH e eventos."],
   execucoes: ["Execuções", "Histórico completo com trace por passo."],
   agendamentos: ["Agendamentos", "Disparos automáticos por intervalo, horário ou cron."],
   conexoes: ["Conexões", "Conectores prontos e documentação pública."],
@@ -137,6 +148,7 @@ function trocarView(view, atualizarHash = true) {
     window.setTimeout(() => estado.editor?.zoom_refresh(), 30);
   }
   if (view === "execucoes") carregarExecucoes();
+  if (view === "modelos") carregarModelos();
   if (view === "agendamentos") carregarAgendamentos();
   if (view === "conexoes") renderizarConectores();
   if (view === "credenciais") renderizarCredenciais();
@@ -166,7 +178,6 @@ async function carregarTudo() {
     estado.agendamentos = agendamentos || [];
 
     document.getElementById("versao-app").textContent = `v${config.versao}`;
-    document.getElementById("rodape-versao").textContent = `v${config.versao}`;
     document.title = `${config.nome} · Automação de APIs`;
 
     renderizarPaleta();
@@ -372,6 +383,18 @@ function atualizarStatusWorkflow() {
   } else {
     chip.textContent = "salvo";
     chip.className = "chip";
+  }
+  const botaoAtivo = document.getElementById("btn-ativo");
+  const comGatilhoDeDados = temFluxo && fluxoTemGatilhoDeDados();
+  botaoAtivo.classList.toggle("oculto", !comGatilhoDeDados);
+  if (comGatilhoDeDados) {
+    const ativo = Boolean(estado.workflowAtual.ativo);
+    botaoAtivo.textContent = ativo ? "● Ativo" : "○ Pausado";
+    botaoAtivo.classList.toggle("pausado", !ativo);
+    botaoAtivo.title = ativo
+      ? "O gatilho de dados está vigiando. Clique para pausar."
+      : "Pausado: o gatilho de dados não vigia. Clique para ativar.";
+    botaoAtivo.disabled = !pode("workflows.gerir");
   }
   document.getElementById("btn-salvar").disabled = !temFluxo || !pode("workflows.gerir");
   document.getElementById("btn-executar").disabled = !temFluxo || !pode("workflows.executar");
@@ -802,9 +825,12 @@ function renderizarInspetor(no, conector) {
       if (campoControlaOutros(conector, campo)) {
         const atualizado = estado.editor.getNodeFromId(no.id);
         if (atualizado) renderizarInspetor(atualizado, conector);
+      } else if (["credencial", "tabela", "tabela_detalhes"].includes(campo)) {
+        preencherSugestoesBanco(no.id, conector);
       }
     });
   });
+  preencherSugestoesBanco(no.id, conector);
 
   document.getElementById("btn-remover-no").addEventListener("click", () => {
     if (!window.confirm("Remover este nó do fluxo?")) return;
@@ -833,6 +859,11 @@ function renderizarCampo(campo, config) {
 
   if (campo.tipo === "textarea" || campo.tipo === "json") {
     return `<div class="campo"><label for="${id}">${escapar(campo.rotulo)}${obrigatorio}</label><textarea ${base} rows="4" placeholder="${escapar(campo.placeholder)}" spellcheck="false">${escapar(valorTexto(valor))}</textarea>${ajuda}</div>`;
+  }
+
+  if (campo.tipo === "tabela" || campo.tipo === "coluna") {
+    const lista = `lista-${escapar(campo.nome)}`;
+    return `<div class="campo"><label for="${id}">${escapar(campo.rotulo)}${obrigatorio}</label><input type="text" ${base} list="${lista}" autocomplete="off" value="${escapar(valorTexto(valor))}" placeholder="${escapar(campo.placeholder)}"><datalist id="${lista}"></datalist>${ajuda}</div>`;
   }
 
   if (campo.tipo === "checkbox") {
@@ -1380,6 +1411,7 @@ async function carregarAgendamentos() {
     estado.congelamentos = congelamentos || [];
     estado.execucoesAgendadas = (execucoes || []).filter((item) => item.gatilho === "agendado");
     renderizarAgendamentos();
+    await carregarGatilhos();
   } catch (erro) {
     toast(erro.message, "erro");
   }
@@ -1875,6 +1907,33 @@ function configurarEventos() {
   });
 
   document.getElementById("btn-novo-fluxo").addEventListener("click", novoWorkflow);
+  document.getElementById("btn-ativo").addEventListener("click", alternarAtivoWorkflow);
+  document.getElementById("btn-banco-exemplo").addEventListener("click", criarBancoExemplo);
+  document.getElementById("btn-verificar-gatilhos").addEventListener("click", verificarGatilhosAgora);
+  document.getElementById("form-modelo").addEventListener("submit", usarModelo);
+  document.getElementById("btn-fechar-modelo").addEventListener("click", () => document.getElementById("dialog-modelo").close());
+  document.getElementById("btn-cancelar-modelo").addEventListener("click", () => document.getElementById("dialog-modelo").close());
+  document.getElementById("form-descreva").addEventListener("submit", descrever);
+  document.querySelectorAll(".exemplo-descreva").forEach((botao) => {
+    botao.addEventListener("click", () => {
+      document.getElementById("descreva-texto").value = botao.textContent.trim();
+      descrever();
+    });
+  });
+  document.getElementById("descreva-resultado").addEventListener("click", (evento) => {
+    const usar = evento.target.closest("[data-usar-sugestao]");
+    if (usar) usarSugestao(usar.dataset.usarSugestao, JSON.parse(usar.dataset.preenchimento || "{}"));
+  });
+  document.getElementById("busca-modelos").addEventListener("input", (evento) => {
+    estado.buscaModelo = evento.target.value;
+    renderizarModelos();
+  });
+  document.querySelectorAll("[data-canal-modelo]").forEach((botao) => {
+    botao.addEventListener("click", () => {
+      estado.filtroCanalModelo = botao.dataset.canalModelo;
+      renderizarModelos();
+    });
+  });
   document.getElementById("btn-salvar").addEventListener("click", () => salvarWorkflow());
   document.getElementById("btn-executar").addEventListener("click", executarWorkflow);
   document.getElementById("btn-excluir").addEventListener("click", excluirWorkflow);
@@ -1969,6 +2028,10 @@ function configurarEventos() {
     if (remover) removerCredencial(remover.dataset.removerCred);
     const agenda = evento.target.closest("[data-agenda-acao]");
     if (agenda) acionarAgendamento(agenda.dataset.id, agenda.dataset.agendaAcao);
+    const usar = evento.target.closest("[data-usar-modelo]");
+    if (usar) abrirModelo(usar.dataset.usarModelo);
+    const gatilho = evento.target.closest("[data-gatilho-acao]");
+    if (gatilho) acionarGatilho(gatilho.dataset.id, gatilho.dataset.gatilhoAcao);
     const congelamento = evento.target.closest("[data-congelamento-acao]");
     if (congelamento) acionarCongelamento(congelamento.dataset.id, congelamento.dataset.congelamentoAcao);
     const acaoUsuario = evento.target.closest("[data-acao-usuario]");
@@ -1987,6 +2050,8 @@ function configurarEventos() {
       if (dialog.open) dialog.close();
       const permissoes = document.getElementById("dialog-permissoes");
       if (permissoes.open) permissoes.close();
+      const modelo = document.getElementById("dialog-modelo");
+      if (modelo.open) modelo.close();
       document.getElementById("run-panel").classList.add("oculto");
     }
     const digitando = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
@@ -1997,6 +2062,493 @@ function configurarEventos() {
       marcarAlterado();
     }
   });
+}
+
+/* ---------------------------------------------------------------- banco de dados */
+
+function fluxoTemGatilhoDeDados() {
+  const modulo = estado.editor?.module || "Home";
+  const nos = estado.editor?.drawflow?.drawflow?.[modulo]?.data || {};
+  return Object.values(nos).some((no) => GATILHOS_DE_DADOS.includes(no.data?.tipo));
+}
+
+function sugestoesDoBanco(chave, caminho, corpo, extrair) {
+  if (!estado.cacheBanco[chave]) {
+    estado.cacheBanco[chave] = api(caminho, { method: "POST", body: JSON.stringify(corpo) })
+      .then(extrair)
+      .catch(() => {
+        delete estado.cacheBanco[chave];
+        return [];
+      });
+  }
+  return estado.cacheBanco[chave];
+}
+
+function tabelasDoBanco(credencial) {
+  if (!credencial || !pode("workflows.gerir")) return Promise.resolve([]);
+  return sugestoesDoBanco(`t|${credencial}`, "/api/bancos/tabelas", { credencial }, (r) => r.tabelas || []);
+}
+
+function colunasDoBanco(credencial, tabela) {
+  if (!credencial || !tabela || !pode("workflows.gerir")) return Promise.resolve([]);
+  return sugestoesDoBanco(
+    `c|${credencial}|${tabela}`,
+    "/api/bancos/colunas",
+    { credencial, tabela },
+    (r) => (r.colunas || []).map((coluna) => coluna.nome),
+  );
+}
+
+function preencherDatalist(lista, valores) {
+  if (lista) lista.innerHTML = valores.map((valor) => `<option value="${escapar(valor)}"></option>`).join("");
+}
+
+async function preencherSugestoesBanco(idNo, conector) {
+  if (conector.credencial_tipo !== "banco") return;
+  const no = estado.editor.getNodeFromId(idNo);
+  const config = no?.data?.config || {};
+  if (!config.credencial) return;
+  const conteudo = document.getElementById("inspetor-conteudo");
+  for (const campo of conector.campos || []) {
+    if (campo.tipo !== "tabela" && campo.tipo !== "coluna") continue;
+    const lista = conteudo.querySelector(`#lista-${CSS.escape(campo.nome)}`);
+    if (!lista) continue;
+    if (campo.tipo === "tabela") {
+      preencherDatalist(lista, await tabelasDoBanco(config.credencial));
+    } else {
+      const tabela = config[campo.tabela_campo || "tabela"];
+      preencherDatalist(lista, await colunasDoBanco(config.credencial, tabela));
+    }
+  }
+}
+
+async function alternarAtivoWorkflow() {
+  if (!estado.workflowAtual) return;
+  if (estado.alterado && !(await salvarWorkflow(true))) return;
+  const ativo = !estado.workflowAtual.ativo;
+  try {
+    await definirAtivoWorkflow(estado.workflowAtual.id, ativo);
+    toast(ativo ? "Fluxo ativado: o gatilho começa a vigiar." : "Fluxo pausado.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function definirAtivoWorkflow(id, ativo) {
+  const atualizado = await api(`/api/workflows/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ ativo }),
+  });
+  const indice = estado.workflows.findIndex((item) => item.id === id);
+  if (indice >= 0) estado.workflows[indice] = atualizado;
+  if (estado.workflowAtual?.id === id) {
+    estado.workflowAtual = { ...estado.workflowAtual, ativo: atualizado.ativo };
+    atualizarStatusWorkflow();
+  }
+  return atualizado;
+}
+
+/* ---------------------------------------------------------------- gatilhos de dados */
+
+async function carregarGatilhos() {
+  if (!pode("workflows.ver")) return;
+  try {
+    estado.gatilhos = (await api("/api/gatilhos")) || [];
+    renderizarGatilhos();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+function renderizarGatilhos() {
+  const corpo = document.getElementById("corpo-gatilhos");
+  if (!estado.gatilhos.length) {
+    corpo.innerHTML = '<tr><td colspan="7" class="vazio">Nenhum fluxo com gatilho de banco ou planilha. Comece por um <button type="button" class="link" data-ir="modelos">modelo</button>.</td></tr>';
+    return;
+  }
+  corpo.innerHTML = estado.gatilhos
+    .map((item) => {
+      const id = escapar(item.workflow_id);
+      const fonte = item.tipo === "gatilho_planilha" ? "planilha" : "banco";
+      const janela = item.janela_envio ? `<br><small>só ${escapar(item.janela_envio)}</small>` : "";
+      const erro = item.ultimo_erro ? `<code class="erro">${escapar(truncar(item.ultimo_erro, 120))}</code>` : "";
+      const aguardando = item.ativo && !item.iniciado ? '<br><small>marca o ponto de partida na 1ª verificação</small>' : "";
+      return `
+        <tr>
+          <td><strong>${escapar(item.workflow_nome)}</strong></td>
+          <td><span class="tag">${fonte}</span><br><small>${escapar(item.resumo)}</small></td>
+          <td>a cada ${item.intervalo_minutos} min${janela}</td>
+          <td class="mono">${formatarData(item.ultima_verificacao)}</td>
+          <td>${item.disparos} disparo(s)${item.erros ? `<br><small>${item.erros} com erro</small>` : ""}</td>
+          <td><span class="tag ${item.ativo ? "ativo" : "pausado"}">${item.ativo ? "ativo" : "pausado"}</span>${aguardando}${erro}</td>
+          <td class="celula-acoes">
+            <div class="acoes-tabela">
+              <button type="button" class="acao" data-gatilho-acao="abrir" data-id="${id}">Abrir</button>
+              <button type="button" class="acao" data-gatilho-acao="verificar" data-id="${id}">Verificar</button>
+              <button type="button" class="acao" data-gatilho-acao="${item.ativo ? "pausar" : "ativar"}" data-id="${id}">${item.ativo ? "Pausar" : "Ativar"}</button>
+              <button type="button" class="acao perigo" data-gatilho-acao="reiniciar" data-id="${id}">Recomeçar</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+async function acionarGatilho(id, acao) {
+  const item = estado.gatilhos.find((gatilho) => gatilho.workflow_id === id);
+  if (!item) return;
+  try {
+    if (acao === "abrir") {
+      await carregarWorkflow(id);
+      trocarView("fluxos");
+      return;
+    }
+    if (acao === "verificar") {
+      const resultado = await api(`/api/gatilhos/${id}/verificar`, { method: "POST" });
+      if (resultado.ultimo_erro && resultado.erros) toast(`Erro no gatilho: ${resultado.ultimo_erro}`, "erro");
+      else toast(`Verificado: ${resultado.disparos} disparo(s).`);
+    } else if (acao === "ativar" || acao === "pausar") {
+      await definirAtivoWorkflow(id, acao === "ativar");
+      toast(acao === "ativar" ? "Gatilho ativado." : "Gatilho pausado.");
+    } else if (acao === "reiniciar") {
+      const ok = window.confirm(
+        `Recomeçar o gatilho de "${item.workflow_nome}"? Ele marca um novo ponto de partida e esquece o que já viu.`,
+      );
+      if (!ok) return;
+      await api(`/api/gatilhos/${id}/reiniciar`, { method: "POST" });
+      toast("Gatilho recomeçado.");
+    }
+    await carregarGatilhos();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function verificarGatilhosAgora() {
+  try {
+    const resultado = await api("/api/gatilhos/verificar", { method: "POST" });
+    toast(`${resultado.verificados} gatilho(s) verificados · ${resultado.disparos} disparo(s).`);
+    await carregarGatilhos();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+/* ---------------------------------------------------------------- modelos prontos */
+
+async function carregarModelos() {
+  try {
+    if (!estado.modelosProntos.length) estado.modelosProntos = (await api("/api/modelos")) || [];
+    renderizarModelos();
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+function renderizarModelos() {
+  const filtro = estado.filtroCanalModelo;
+  document.querySelectorAll("[data-canal-modelo]").forEach((botao) => {
+    botao.classList.toggle("ativo", botao.dataset.canalModelo === filtro);
+  });
+  document.getElementById("btn-banco-exemplo").disabled = !pode("workflows.gerir") || !pode("credenciais.gerir");
+  const termo = estado.buscaModelo
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+  const casaBusca = (modelo) => {
+    if (!termo) return true;
+    const texto = `${modelo.titulo} ${modelo.descricao} ${modelo.area} ${modelo.canal_nome} ${(modelo.passos || []).join(" ")}`
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    return termo.split(/\s+/).every((palavra) => texto.includes(palavra));
+  };
+  const areas = [...new Set(estado.modelosProntos.map((modelo) => modelo.area))];
+  const filtroArea = estado.filtroAreaModelo;
+  const barraAreas = document.getElementById("filtro-areas-modelos");
+  barraAreas.innerHTML = ["", ...areas]
+    .map((area) => {
+      const total = estado.modelosProntos.filter((m) => (!area || m.area === area) && (!filtro || m.canal === filtro) && casaBusca(m)).length;
+      return `<button type="button" class="chip-conjunto ${area === filtroArea ? "ativo" : ""}" data-area-modelo="${escapar(area)}">${escapar(area || "Todas as áreas")} <small>${total}</small></button>`;
+    })
+    .join("");
+  barraAreas.querySelectorAll("[data-area-modelo]").forEach((botao) => {
+    botao.addEventListener("click", () => {
+      estado.filtroAreaModelo = botao.dataset.areaModelo;
+      renderizarModelos();
+    });
+  });
+
+  const icones = { email: "✉", whatsapp: "✆", dados: "⇄", equipe: "⚑" };
+  const cartao = (modelo) => `
+        <article class="modelo-card canal-${escapar(modelo.canal)}">
+          <div class="modelo-card-topo">
+            <span class="modelo-icone">${icones[modelo.canal] || "◇"}</span>
+            <div>
+              <h3>${escapar(modelo.titulo)}</h3>
+              <span class="tag">${escapar(modelo.canal_nome)}</span>
+              <span class="tag">${escapar(modelo.gatilho)}</span>
+            </div>
+          </div>
+          <p>${escapar(modelo.descricao)}</p>
+          <ol class="modelo-passos">${(modelo.passos || []).map((passo) => `<li>${escapar(passo)}</li>`).join("")}</ol>
+          <div class="modelo-card-rodape">
+            <button type="button" class="botao-primario" data-usar-modelo="${escapar(modelo.id)}" ${pode("workflows.gerir") ? "" : "disabled"}>Usar modelo</button>
+          </div>
+        </article>
+      `;
+  const grade = document.getElementById("grade-modelos");
+  const itens = estado.modelosProntos.filter(
+    (modelo) =>
+      (!filtro || modelo.canal === filtro) && (!filtroArea || modelo.area === filtroArea) && casaBusca(modelo),
+  );
+  if (!itens.length) {
+    grade.innerHTML = '<p class="vazio">Nenhum modelo com esse filtro.</p>';
+    return;
+  }
+  grade.innerHTML = areas
+    .map((area) => {
+      const daArea = itens.filter((modelo) => modelo.area === area);
+      if (!daArea.length) return "";
+      return `
+        <section class="grupo-area">
+          <h3 class="titulo-area">${escapar(area)} <small>${daArea.length} modelo(s)</small></h3>
+          <div class="grade-modelos-area">${daArea.map(cartao).join("")}</div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
+function campoModelo(parametro, valores = {}) {
+  if (Object.prototype.hasOwnProperty.call(valores, parametro.nome)) {
+    parametro = { ...parametro, padrao: valores[parametro.nome] };
+  }
+  const id = `modelo-param-${escapar(parametro.nome)}`;
+  const base = `id="${id}" data-param="${escapar(parametro.nome)}" data-tipo-param="${escapar(parametro.tipo)}" ${parametro.obrigatorio ? "required" : ""}`;
+  const ajuda = parametro.ajuda ? `<span class="ajuda">${escapar(parametro.ajuda)}</span>` : "";
+  const rotulo = `${escapar(parametro.rotulo)}${parametro.obrigatorio ? " *" : ""}`;
+  if (parametro.tipo === "credencial") {
+    const opcoes = estado.credenciais.filter((credencial) => credencial.tipo === parametro.credencial_tipo);
+    const sugestao = opcoes.length === 1 ? opcoes[0].nome : "";
+    const html = opcoes
+      .map((credencial) => `<option value="${escapar(credencial.nome)}" ${credencial.nome === sugestao ? "selected" : ""}>${escapar(credencial.nome)}</option>`)
+      .join("");
+    const vazio = opcoes.length
+      ? ajuda
+      : `<span class="ajuda">Nenhuma credencial do tipo <strong>${escapar(parametro.credencial_tipo)}</strong>. Crie em <button type="button" class="link" data-ir="credenciais" data-fechar-modelo>Credenciais</button>.</span>`;
+    return `<label>${rotulo}<select ${base}><option value="">— escolha —</option>${html}</select>${vazio}</label>`;
+  }
+  if (parametro.tipo === "textarea") {
+    return `<label class="campo-largo">${rotulo}<textarea ${base} rows="5" spellcheck="false">${escapar(parametro.padrao ?? "")}</textarea>${ajuda}</label>`;
+  }
+  const lista = parametro.lista ? `list="lista-${escapar(parametro.nome)}"` : "";
+  const datalist = parametro.lista ? `<datalist id="lista-${escapar(parametro.nome)}"></datalist>` : "";
+  const tipo = parametro.tipo === "number" ? "number" : "text";
+  return `<label>${rotulo}<input type="${tipo}" ${base} ${lista} autocomplete="off" value="${escapar(parametro.padrao ?? "")}">${datalist}${ajuda}</label>`;
+}
+
+function abrirModelo(id, valores = {}) {
+  const modelo = estado.modelosProntos.find((item) => item.id === id);
+  if (!modelo) return;
+  estado.modeloAtual = modelo;
+  document.getElementById("dialog-modelo-titulo").textContent = `${modelo.titulo} · ${modelo.canal_nome}`;
+  document.getElementById("dialog-modelo-subtitulo").textContent = modelo.descricao;
+  document.getElementById("modelo-nome").value = `${modelo.titulo} (${modelo.canal_nome})`;
+
+  const grupos = {};
+  for (const parametro of modelo.parametros) {
+    (grupos[parametro.grupo] ||= []).push(parametro);
+  }
+  document.getElementById("modelo-campos").innerHTML = Object.entries(grupos)
+    .map(
+      ([grupo, parametros]) => `
+        <fieldset class="grupo-modelo">
+          <legend>${escapar(grupo)}</legend>
+          <div class="grade-campos-modelo">${parametros.map((p) => campoModelo(p, valores)).join("")}</div>
+        </fieldset>
+      `,
+    )
+    .join("");
+
+  const caixa = document.getElementById("modelo-whatsapp");
+  const sugestao = modelo.whatsapp_template;
+  caixa.classList.toggle("oculto", !sugestao);
+  if (sugestao) {
+    caixa.innerHTML = `
+      <strong>Template para cadastrar no WhatsApp Manager</strong>
+      <p>Pela regra da API oficial da Meta, a primeira mensagem para o cliente precisa ser um template aprovado. Crie um com estes dados (categoria <strong>${escapar(sugestao.categoria)}</strong>, idioma pt_BR):</p>
+      <p class="mono">Nome: ${escapar(sugestao.nome)}</p>
+      <pre class="codigo">${escapar(sugestao.corpo)}</pre>
+      ${sugestao.categoria === "MARKETING" ? "<p class=\"ajuda\">Mensagem de marketing: envie só para quem aceitou receber (opt-in).</p>" : ""}
+    `;
+  }
+
+  const formulario = document.getElementById("form-modelo");
+  formulario.querySelectorAll("[data-param]").forEach((campo) => {
+    const nome = campo.dataset.param;
+    if (nome === "credencial_banco" || nome.startsWith("tabela_")) {
+      campo.addEventListener("change", atualizarSugestoesModelo);
+    }
+  });
+  formulario.querySelectorAll("[data-fechar-modelo]").forEach((botao) => {
+    botao.addEventListener("click", () => document.getElementById("dialog-modelo").close());
+  });
+  document.getElementById("dialog-modelo").showModal();
+  atualizarSugestoesModelo();
+}
+
+async function atualizarSugestoesModelo() {
+  const modelo = estado.modeloAtual;
+  const formulario = document.getElementById("form-modelo");
+  const valor = (nome) => formulario.querySelector(`[data-param="${CSS.escape(nome)}"]`)?.value.trim() || "";
+  const credencial = valor("credencial_banco");
+  if (!modelo || !credencial) return;
+  const tabelas = await tabelasDoBanco(credencial);
+  for (const parametro of modelo.parametros) {
+    const lista = formulario.querySelector(`#lista-${CSS.escape(parametro.nome)}`);
+    if (!lista) continue;
+    if (parametro.lista === "tabelas") preencherDatalist(lista, tabelas);
+    if (parametro.lista === "colunas") {
+      preencherDatalist(lista, await colunasDoBanco(credencial, valor(parametro.tabela_param)));
+    }
+  }
+}
+
+async function usarModelo(evento) {
+  evento.preventDefault();
+  const modelo = estado.modeloAtual;
+  if (!modelo) return;
+  const parametros = {};
+  document.querySelectorAll("#form-modelo [data-param]").forEach((campo) => {
+    const valor = campo.value;
+    parametros[campo.dataset.param] = campo.dataset.tipoParam === "number" && valor !== "" ? Number(valor) : valor;
+  });
+  try {
+    const workflow = await api(`/api/modelos/${modelo.id}/usar`, {
+      method: "POST",
+      body: JSON.stringify({ nome: document.getElementById("modelo-nome").value.trim(), parametros }),
+    });
+    document.getElementById("dialog-modelo").close();
+    estado.workflows.unshift(workflow);
+    await carregarWorkflow(workflow.id);
+    trocarView("fluxos");
+    await carregarEstatisticas();
+    toast("Fluxo criado e pausado. Clique em ▶ Rodar para testar com o registro mais recente e depois em Ativar.");
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+async function criarBancoExemplo() {
+  try {
+    const resultado = await api("/api/modelos/banco-exemplo", { method: "POST" });
+    estado.cacheBanco = {};
+    await carregarCredenciais();
+    toast(`Lojinha criada: ${resultado.tabelas.clientes} clientes e ${resultado.tabelas.pedidos} pedidos (credencial ${resultado.credencial}).`);
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
+}
+
+/* ---------------------------------------------------------------- descreva o que quer criar */
+
+const NOMES_CANAL = { email: "E-mail", whatsapp: "WhatsApp", teams: "Teams", slack: "Slack" };
+
+function resumoEntendi(entendi) {
+  const itens = [];
+  if (entendi.canal) itens.push(["Canal", NOMES_CANAL[entendi.canal] || entendi.canal]);
+  if (entendi.publico) itens.push(["Para", entendi.publico === "equipe" ? "a equipe" : "o cliente"]);
+  if (entendi.prazo) {
+    const { quantidade, unidade, quando } = entendi.prazo;
+    const sufixo = quando === "antes" ? " antes" : quando === "depois" ? " depois" : "";
+    itens.push(["Prazo", quantidade === 0 && unidade === "dias" ? "no dia" : `${quantidade} ${unidade}${sufixo}`]);
+  }
+  if (entendi.agenda) {
+    const { frequencia, dia, hora } = entendi.agenda;
+    const dias = { seg: "segunda", ter: "terça", qua: "quarta", qui: "quinta", sex: "sexta", sab: "sábado", dom: "domingo" };
+    let quando = frequencia === "diario" ? "todo dia" : frequencia === "semanal" ? "toda semana" : "todo mês";
+    if (frequencia === "mensal" && dia) quando = `todo dia ${dia}`;
+    if (frequencia === "semanal" && dia) quando = `toda ${dias[dia] || dia}`;
+    itens.push(["Quando", hora ? `${quando} às ${hora}` : quando]);
+  }
+  if (entendi.status) itens.push(["Quando virar", entendi.status]);
+  return itens
+    .map(([rotulo, valor]) => `<span class="entendi-chip"><small>${escapar(rotulo)}</small>${escapar(valor)}</span>`)
+    .join("");
+}
+
+async function descrever(evento) {
+  evento?.preventDefault();
+  const texto = document.getElementById("descreva-texto").value.trim();
+  const alvo = document.getElementById("descreva-resultado");
+  if (!texto) {
+    document.getElementById("descreva-texto").focus();
+    return;
+  }
+  alvo.classList.remove("oculto");
+  alvo.innerHTML = '<p class="vazio">Entendendo…</p>';
+  try {
+    const resultado = await api("/api/intencao", { method: "POST", body: JSON.stringify({ texto }) });
+    renderizarSugestoes(resultado);
+  } catch (erro) {
+    alvo.innerHTML = `<p class="vazio">${escapar(erro.message)}</p>`;
+  }
+}
+
+function renderizarSugestoes(resultado) {
+  const alvo = document.getElementById("descreva-resultado");
+  const sugestoes = resultado.sugestoes || [];
+  const chips = resumoEntendi(resultado.entendi || {});
+  const titulo = !sugestoes.length || resultado.confianca === "baixa"
+    ? sugestoes.length
+      ? "Ainda não temos um modelo exato para isso. Os mais parecidos:"
+      : "Ainda não temos um modelo para isso."
+    : resultado.confianca === "alta"
+      ? "Achamos o modelo:"
+      : "Talvez seja um destes:";
+  const podeCriar = pode("workflows.gerir");
+  const cartoes = sugestoes
+    .map((sugestao, indice) => {
+      const preenchimento = escapar(JSON.stringify(sugestao.preenchimento || {}));
+      const botoes = sugestao.variantes
+        .map((variante) => {
+          const principal = variante.id === sugestao.recomendado;
+          return `<button type="button" class="${principal ? "botao-primario" : "botao-secundario"}" data-usar-sugestao="${escapar(variante.id)}" data-preenchimento="${preenchimento}" ${podeCriar ? "" : "disabled"}>${principal ? "Usar · " : ""}${escapar(variante.canal_nome)}</button>`;
+        })
+        .join("");
+      return `
+        <article class="sugestao-card ${indice === 0 && resultado.confianca !== "baixa" ? "destaque" : ""}">
+          <span class="tag">${escapar(sugestao.area)}</span>
+          <h3>${escapar(sugestao.titulo)}</h3>
+          <p>${escapar(sugestao.descricao)}</p>
+          <div class="sugestao-botoes">${botoes}</div>
+        </article>
+      `;
+    })
+    .join("");
+  alvo.innerHTML = `
+    <div class="descreva-cabecalho">
+      <h3>${escapar(titulo)}</h3>
+      ${chips ? `<div class="entendi"><span class="entendi-rotulo">Entendi:</span>${chips}</div>` : ""}
+    </div>
+    ${cartoes ? `<div class="sugestoes">${cartoes}</div>` : ""}
+    <p class="descreva-rodape">Não é isso?
+      <button class="link" type="button" data-ir="modelos">Ver todos os modelos</button> ·
+      <button class="link" type="button" onclick="novoWorkflow()">Começar do zero</button>
+    </p>
+  `;
+}
+
+async function usarSugestao(id, preenchimento) {
+  try {
+    if (!estado.modelosProntos.length) estado.modelosProntos = (await api("/api/modelos")) || [];
+    abrirModelo(id, preenchimento);
+  } catch (erro) {
+    toast(erro.message, "erro");
+  }
 }
 
 window.permitirSoltar = function permitirSoltar(evento) {

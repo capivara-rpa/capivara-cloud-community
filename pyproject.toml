@@ -23,6 +23,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0,<9", "ruff>=0.6,<1"]
+# Drivers dos gatilhos e do nó "Banco de dados" (SQLite já vem com o Python).
+bancos = ["psycopg[binary]>=3.1,<4", "pymysql>=1.1,<2", "pymssql>=2.3,<3"]
 
 [project.scripts]
 capivara-cloud = "app.main:main"

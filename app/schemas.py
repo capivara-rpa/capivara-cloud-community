@@ -96,3 +96,21 @@ class PapelUsuario(BaseModel):
 
 class EmpresaEntrada(BaseModel):
     nome: str = Field(min_length=1, max_length=120)
+
+
+class BancoTabelas(BaseModel):
+    credencial: str = Field(min_length=1, max_length=80)
+
+
+class BancoColunas(BaseModel):
+    credencial: str = Field(min_length=1, max_length=80)
+    tabela: str = Field(min_length=1, max_length=200)
+
+
+class IntencaoEntrada(BaseModel):
+    texto: str = Field(min_length=1, max_length=500)
+
+
+class ModeloUso(BaseModel):
+    nome: str | None = Field(default=None, max_length=120)
+    parametros: dict[str, Any] = Field(default_factory=dict)

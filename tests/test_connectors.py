@@ -150,7 +150,7 @@ def test_catalogo_tem_conjuntos_logos_e_campos_condicionais():
     from app.connectors import CATALOGO
 
     por_tipo = {item["tipo"]: item for item in CATALOGO}
-    assert len(CATALOGO) == 68
+    assert len(CATALOGO) == 71
     assert por_tipo["microsoft_graph_excel"]["conjunto"] == "Microsoft 365"
     assert por_tipo["microsoft_graph_excel"]["logo"].endswith("microsoftexcel.svg")
     assert por_tipo["email"]["logo"].endswith("email.svg")
@@ -477,3 +477,16 @@ def test_sap_document_ai_token_nunca_devolve_segredo(monkeypatch):
     assert saida["token"] == "********"
     assert "segredo-sap" not in json.dumps(saida)
     assert "tok-sap" not in json.dumps(saida)
+
+
+def test_smtp_inalcancavel_explica_host_e_porta(monkeypatch):
+    import smtplib
+
+    from app import connectors as modulo
+
+    def falha(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(smtplib, "SMTP", falha)
+    with pytest.raises(ValueError, match="smtp.exemplo.com:587 \\(tempo esgotado\\)"):
+        modulo._smtp_conectar({"host": "smtp.exemplo.com", "porta": 587, "usuario": "u"})

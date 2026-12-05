@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/drawflow.min.css">
-  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
 </head>
 <body>
   <div class="app">
@@ -29,6 +29,7 @@
         <ul>
           <li><button class="nav-link ativo" data-view="dashboard"><span class="nav-icone">◈</span> Visão geral</button></li>
           <li><button class="nav-link" data-view="fluxos"><span class="nav-icone">⚡</span> Fluxos</button></li>
+          <li><button class="nav-link" data-view="modelos"><span class="nav-icone">❖</span> Modelos</button></li>
           <li><button class="nav-link" data-view="execucoes"><span class="nav-icone">▤</span> Execuções</button></li>
           <li><button class="nav-link" data-view="agendamentos"><span class="nav-icone">◷</span> Agendamentos</button></li>
           <li><button class="nav-link" data-view="conexoes"><span class="nav-icone">◌</span> Conexões</button></li>
@@ -70,20 +71,34 @@
       </header>
 
       <section id="view-dashboard" class="view">
-        <div class="hero">
-          <div class="hero-texto">
-            <span class="eyebrow">CAPIVARA CLOUD · MVP LOCAL</span>
-            <h2>Automação de APIs, do jeito brasileiro.</h2>
-            <p>Monte fluxos visuais, conecte e-mail, Excel, Slack, Teams, Google Sheets e qualquer API REST. Tudo com logs, trace e Swagger público.</p>
-            <div class="hero-acoes">
-              <button id="btn-hero-novo" class="botao-primario" type="button">Criar fluxo</button>
-              <button id="btn-hero-exemplo" class="botao-secundario" type="button">Abrir exemplo</button>
+        <div class="hero descreva" id="bloco-descreva">
+          <div class="hero-texto descreva-texto">
+            <span class="eyebrow">CAPIVARA CLOUD</span>
+            <h2>O que você quer automatizar?</h2>
+            <p>Descreva com as suas palavras. A Capivara encontra o modelo certo e já preenche o que der para entender.</p>
+            <form id="form-descreva" class="descreva-caixa" autocomplete="off">
+              <input id="descreva-texto" maxlength="500" placeholder="Ex.: avisar o cliente no WhatsApp quando o pedido for enviado" aria-label="Descreva o que você quer automatizar">
+              <button class="botao-primario" type="submit">Criar</button>
+            </form>
+            <div class="descreva-exemplos">
+              <span>Experimente:</span>
+              <button type="button" class="exemplo-descreva">lembrar a fatura 3 dias antes do vencimento</button>
+              <button type="button" class="exemplo-descreva">avisar no Teams quando um chamado ficar 4 horas sem resposta</button>
+              <button type="button" class="exemplo-descreva">confirmar a consulta por WhatsApp na véspera</button>
+            </div>
+            <div class="descreva-links">
+              <button id="btn-hero-novo" class="link" type="button">Começar do zero</button>
+              <span>·</span>
+              <button class="link" type="button" data-ir="modelos">Ver todos os modelos</button>
+              <span>·</span>
+              <button id="btn-hero-exemplo" class="link" type="button">Abrir exemplo</button>
             </div>
           </div>
-          <div class="hero-mascote">
+          <div class="hero-mascote descreva-mascote">
             <img src="/static/img/capivara.svg" alt="Mascote Capivara">
           </div>
         </div>
+        <div id="descreva-resultado" class="descreva-resultado oculto" aria-live="polite"></div>
 
         <div class="resumo" id="resumo"></div>
 
@@ -112,6 +127,7 @@
             <select id="seletor-workflow"></select>
           </div>
           <div class="barra-acoes">
+            <button id="btn-ativo" class="botao-secundario botao-ativo" type="button" title="Fluxos ativos rodam sozinhos pelos gatilhos e agendamentos">● Ativo</button>
             <button id="btn-novo-fluxo" class="botao-secundario" type="button">+ Novo</button>
             <button id="btn-salvar" class="botao-secundario" type="button">Salvar</button>
             <button id="btn-executar" class="botao-primario" type="button">▶ Rodar</button>
@@ -161,6 +177,33 @@
             <div id="inspetor-conteudo" class="oculto"></div>
           </aside>
         </div>
+      </section>
+
+      <section id="view-modelos" class="view oculto">
+        <div class="introducao">
+          <div>
+            <span class="eyebrow">MODELOS PRONTOS · 10 ÁREAS</span>
+            <h2>Escolha a situação, preencha os campos e o fluxo fica pronto.</h2>
+            <p>Cada modelo vigia o seu banco de dados ou uma planilha e age sozinho: avisa o cliente por e-mail ou pelo WhatsApp oficial, gera PIX, avisa a equipe ou sincroniza dados. O fluxo nasce pausado: rode uma vez para testar e ative quando estiver tudo certo.</p>
+          </div>
+          <div class="segmentado" role="group" aria-label="Filtrar por canal" id="filtro-canal-modelos">
+            <button type="button" class="botao-secundario ativo" data-canal-modelo="">Todos</button>
+            <button type="button" class="botao-secundario" data-canal-modelo="email">E-mail</button>
+            <button type="button" class="botao-secundario" data-canal-modelo="whatsapp">WhatsApp</button>
+            <button type="button" class="botao-secundario" data-canal-modelo="equipe">Equipe</button>
+            <button type="button" class="botao-secundario" data-canal-modelo="dados">Dados</button>
+          </div>
+        </div>
+        <input id="busca-modelos" class="busca-modelos" type="search" placeholder="Buscar modelo: pedido, boleto, consulta, matrícula…" autocomplete="off">
+        <div class="filtro-areas" id="filtro-areas-modelos" role="group" aria-label="Filtrar por área"></div>
+        <div class="aviso-exemplo card" id="aviso-banco-exemplo">
+          <div>
+            <h3>Sem banco por perto? Teste com a lojinha de exemplo.</h3>
+            <p class="subtitulo">Cria um SQLite com clientes e pedidos e a credencial <code>banco_loja_exemplo</code>, pronta para escolher nos modelos.</p>
+          </div>
+          <button type="button" class="botao-secundario" id="btn-banco-exemplo">Criar banco de exemplo</button>
+        </div>
+        <div id="grade-modelos" class="grade-modelos"></div>
       </section>
 
       <section id="view-execucoes" class="view oculto">
@@ -276,6 +319,27 @@
           </div>
           <div class="calendario-legenda" id="cal-agenda-legenda"></div>
           <div class="calendario-grade" id="cal-agenda-grade"></div>
+        </div>
+        </div>
+
+        <div class="card card-agenda">
+        <div class="card-cabecalho">
+          <div>
+            <h3>Gatilhos de dados</h3>
+            <p class="subtitulo">Fluxos que vigiam banco de dados ou planilha e disparam a cada registro novo ou alterado.</p>
+          </div>
+          <div class="barra-acoes">
+            <button type="button" class="botao-secundario" id="btn-verificar-gatilhos">Verificar agora</button>
+            <button type="button" class="botao-secundario" data-ir="modelos">Modelos</button>
+          </div>
+        </div>
+        <div class="tabela-envolucro">
+          <table class="tabela">
+            <thead>
+              <tr><th>Fluxo</th><th>Vigia</th><th>Frequência</th><th>Última verificação</th><th>Disparos</th><th>Status</th><th>Ações</th></tr>
+            </thead>
+            <tbody id="corpo-gatilhos"></tbody>
+          </table>
         </div>
         </div>
 
@@ -478,9 +542,6 @@
         </div>
       </section>
 
-      <footer class="rodape">
-        Capivara Cloud · MVP local · <span id="rodape-versao">v0.1.0</span> · feito para a comunidade brasileira
-      </footer>
     </main>
   </div>
 
@@ -531,9 +592,30 @@
     </div>
   </dialog>
 
+  <dialog id="dialog-modelo" class="modal modal-modelo">
+    <div class="modal-topo">
+      <div>
+        <h2 id="dialog-modelo-titulo">Usar modelo</h2>
+        <p id="dialog-modelo-subtitulo"></p>
+      </div>
+      <button id="btn-fechar-modelo" type="button" aria-label="Fechar">×</button>
+    </div>
+    <form id="form-modelo" class="formulario form-modelo">
+      <label>Nome do fluxo
+        <input id="modelo-nome" maxlength="120" autocomplete="off">
+      </label>
+      <div id="modelo-campos"></div>
+      <div id="modelo-whatsapp" class="caixa-template oculto"></div>
+      <div class="modal-acoes">
+        <button type="button" class="botao-secundario" id="btn-cancelar-modelo">Cancelar</button>
+        <button type="submit" class="botao-primario">Criar fluxo</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast oculto" role="status"></div>
 
   <script src="/static/vendor/drawflow.min.js"></script>
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

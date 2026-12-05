@@ -25,9 +25,15 @@ credenciais cifradas e execução observável.
 
 - Editor visual com **Drawflow**: arraste blocos, conecte e configure.
 - Workflows com **gatilho manual** e **webhook** (`POST /api/webhooks/{id}`).
+- **Gatilhos de dados** (estilo Zapier): vigiam uma tabela do banco (PostgreSQL, MySQL,
+  SQL Server, SQLite) ou uma planilha (Google Sheets, Excel) e disparam o fluxo a cada
+  registro novo, alterado ou inativo há X dias.
+- **Modelos** para varejo e e-commerce: boas-vindas ao novo cliente, confirmação
+  de compra, cliente há meses sem comprar e atualização de pedido, por e-mail ou pelo
+  **WhatsApp oficial** (Cloud API da Meta, com templates aprovados).
 - Execução com **trace por passo** (entrada, saída, duração e erro).
 - Credenciais **cifradas com Fernet**; a API só devolve valores mascarados.
-- Catálogo com **59 conectores**: e-mail SMTP/IMAP (envio, leitura e anexos),
+- Catálogo com **71 conectores**: gatilhos de banco e planilha, banco de dados (PostgreSQL, MySQL, SQL Server, SQLite), e-mail SMTP/IMAP (envio, leitura e anexos),
   Microsoft 365 via Graph (Outlook, Teams, Calendar, Excel Online, OneDrive,
   usuários, grupos, SharePoint, Planner e To Do), Google Workspace (Drive,
   Docs, Gmail, Agenda, Tasks, Contacts, Forms e BigQuery), Git (GitLab,
@@ -125,6 +131,15 @@ tests/           pytest
 | PUT | `/api/agendamentos/{id}` | Atualiza, pausa ou ativa |
 | DELETE | `/api/agendamentos/{id}` | Remove agendamento |
 | POST | `/api/agendamentos/{id}/executar` | Executa agora |
+| GET | `/api/gatilhos` | Fluxos com gatilho de dados e o estado de cada um |
+| POST | `/api/gatilhos/verificar` | Verifica agora os gatilhos devidos |
+| POST | `/api/gatilhos/{id}/verificar` | Verifica o gatilho de um fluxo (mesmo pausado) |
+| POST | `/api/gatilhos/{id}/reiniciar` | Recomeça o gatilho (novo ponto de partida) |
+| POST | `/api/bancos/tabelas` | Lista as tabelas de uma credencial de banco |
+| POST | `/api/bancos/colunas` | Lista as colunas de uma tabela |
+| GET | `/api/modelos` | Lista os modelos |
+| POST | `/api/modelos/{id}/usar` | Cria um fluxo (pausado) a partir do modelo |
+| POST | `/api/modelos/banco-exemplo` | Cria a lojinha SQLite de exemplo e a credencial |
 | GET | `/api/execucoes` | Histórico |
 | GET | `/api/execucoes/{id}` | Trace completo |
 | GET | `/api/credenciais` | Lista mascarada |
@@ -156,6 +171,32 @@ São três tipos: `intervalo` (`15m`, `1h`, `30s`, `1d`), `diario`
 e mostra a próxima execução e o último erro. A verificação roda em uma
 thread do próprio servidor a cada `CAPIVARA_CLOUD_INTERVALO_AGENDADOR`
 segundos; o botão **Verificar agora** força uma checagem imediata.
+
+## Modelos e gatilhos de dados
+
+Na **Visão geral**, a caixa **"O que você quer automatizar?"** entende a descrição em português
+(sem IA, por palavras-chave e regras em `app/intencao.py`): reconhece canal, prazo ("há 5 dias",
+"na véspera"), status e público, sugere os 3 modelos mais próximos e abre o escolhido já
+preenchido. As frases ficam em `GET /api/intencoes`; filtre `confianca=baixa` para descobrir
+modelos que faltam.
+
+O menu **Modelos** lista 135 modelos em 10 áreas (Vendas e e-commerce, Financeiro,
+Atendimento, Saúde e serviços, Educação, Imobiliário, Logística, RH e pessoas, Eventos,
+Operação e dados), com busca e filtro por canal (e-mail, WhatsApp, equipe no Teams/Slack,
+dados). 110 deles vêm de fichas declarativas (`app/modelos_fichas.py`, compiladas por
+`app/modelos_catalogo.py`): para criar um modelo novo, basta escrever uma ficha. Exemplos: boas-vindas, confirmação de compra, pedido
+não pago, cobrança PIX (PushinPay), conta a vencer, inadimplência, avaliação pós-entrega,
+chamado aberto, lembrete de horário, admissão (e-mail + Teams), planilha → banco e
+banco → planilha, entre outros. Escolha um,
+indique a conexão do banco, as tabelas e colunas (a tela sugere os nomes reais) e a conta
+de envio: o fluxo é criado **pausado**. Rode uma vez para testar com o registro mais
+recente e ative pelo botão **○ Pausado** no editor ou no quadro **Gatilhos de dados** em
+Agendamentos. Sem banco por perto, **Criar banco de exemplo** gera uma lojinha SQLite.
+
+Para WhatsApp, o modelo mostra o texto do template a cadastrar no WhatsApp Manager
+(boas-vindas e "sentimos sua falta" são **marketing** e exigem opt-in; confirmação e
+atualização de pedido são **utilidade**). Drivers de banco:
+`pip install -e ".[bancos]"`. Detalhes em [docs/CONECTORES.md](docs/CONECTORES.md).
 
 ## Variáveis de ambiente
 
