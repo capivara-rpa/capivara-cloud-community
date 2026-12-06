@@ -7,7 +7,7 @@ import json
 import pytest
 
 from app import funcoes
-from app.capivara import validacao
+from app.capivara import fiscal, validacao
 from app.connectors import CATALOGO_POR_TIPO, executar
 
 PEDIDOS = json.dumps(
@@ -32,6 +32,51 @@ def _boleto() -> str:
     total = sum(int(c) * (2 + i % 8) for i, c in enumerate(reversed(sem_dv)))
     dv = 11 - total % 11
     return sem_dv[:4] + str(1 if dv in (0, 10, 11) else dv) + sem_dv[4:]
+
+
+NFE = """<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe>
+<infNFe Id="NFe35261111222333000181550010000012341000012345">
+<ide><mod>55</mod><serie>1</serie><nNF>1234</nNF><dhEmi>2026-11-03T10:15:00-03:00</dhEmi><tpNF>1</tpNF></ide>
+<emit><CNPJ>11222333000181</CNPJ><xNome>Capivara Comércio Ltda</xNome></emit>
+<dest><CPF>52998224725</CPF><xNome>Ana Souza</xNome></dest>
+<det nItem="1"><prod><cProd>P1</cProd><xProd>Caneca</xProd><NCM>69120000</NCM><CFOP>5102</CFOP>
+<qCom>2</qCom><vUnCom>25</vUnCom><vProd>50.00</vProd></prod><imposto/></det>
+<total><ICMSTot><vProd>50.00</vProd><vNF>50.00</vNF></ICMSTot></total>
+</infNFe></NFe><protNFe><infProt><cStat>100</cStat><nProt>1</nProt></infProt></protNFe></nfeProc>"""
+
+NFSE = """<CompNfse><Nfse><InfNfse><Numero>88</Numero><DataEmissao>2026-10-01T10:00:00</DataEmissao>
+<Servico><Valores><ValorServicos>200.00</ValorServicos><ValorIss>4.00</ValorIss></Valores>
+<Discriminacao>Licença</Discriminacao></Servico>
+<PrestadorServico><RazaoSocial>Capivara Serviços</RazaoSocial></PrestadorServico>
+</InfNfse></Nfse></CompNfse>"""
+
+_RESPOSTAS_API = {
+    "cnpj/v1/11222333000181": {
+        "cnpj": "11222333000181",
+        "razao_social": "CAPIVARA COMERCIO LTDA",
+        "descricao_situacao_cadastral": "ATIVA",
+        "cep": "01310100",
+    },
+    "viacep.com.br/ws/01310100": {
+        "cep": "01310-100",
+        "logradouro": "Avenida Paulista",
+        "localidade": "São Paulo",
+        "uf": "SP",
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def _apis_publicas_falsas(monkeypatch):
+    """CNPJ/CEP sem rede: devolve a resposta conforme o trecho da URL."""
+
+    def falso(url, timeout):
+        for trecho, resposta in _RESPOSTAS_API.items():
+            if trecho in url:
+                return resposta
+        raise fiscal._NaoEncontrado(url)
+
+    monkeypatch.setattr(fiscal, "_get_json", falso)
 
 
 # (config, resultado esperado — ``...`` = só precisa rodar)
@@ -252,6 +297,13 @@ EXEMPLOS: dict[str, dict[str, tuple[dict, object]]] = {
         "uf_por_codigo_ibge": ({"entrada": "3550308"}, "SP"),
         "idade": ({"entrada": "01/01/2000"}, ...),
     },
+    "capivara_fiscal": {
+        "cnpj_consultar": ({"entrada": "11.222.333/0001-81"}, ...),
+        "cep_consultar": ({"entrada": "01310-100"}, ...),
+        "nota_ler": ({"entrada": NFE}, ...),
+        "nota_linha": ({"entrada": NFE}, ...),
+        "nota_itens": ({"entrada": NFE}, ...),
+    },
 }
 
 
@@ -314,3 +366,47 @@ def test_template_do_passo_anterior():
 
 def test_copia_das_funcoes_e_identica_ao_validador_do_cpf():
     assert validacao.validar_cpf(CPF) and not validacao.validar_cpf("111.111.111-11")
+
+
+def test_fiscal_consultas_e_notas():
+    empresa = executar(
+        "capivara_fiscal", {"acao": "cnpj_consultar", "entrada": "11222333000181"}, {}
+    )
+    assert empresa["resultado"]["razao_social"] == "CAPIVARA COMERCIO LTDA"
+    assert empresa["resultado"]["fonte"] == "BrasilAPI"
+    cep = executar("capivara_fiscal", {"acao": "cep_consultar", "entrada": "01310100"}, {})
+    assert cep["resultado"]["cidade"] == "São Paulo"
+    with pytest.raises(ValueError, match="não encontrado"):
+        executar("capivara_fiscal", {"acao": "cep_consultar", "entrada": "99999-999"}, {})
+    with pytest.raises(ValueError, match="CNPJ inválido"):
+        executar("capivara_fiscal", {"acao": "cnpj_consultar", "entrada": "123"}, {})
+
+
+def test_fiscal_le_xml_em_texto_ou_base64():
+    import base64
+
+    nota = executar("capivara_fiscal", {"acao": "nota_ler", "entrada": NFE}, {})["resultado"]
+    assert nota["tipo"] == "NF-e" and nota["autorizada"] and nota["totais"]["valor_nota"] == 50
+    em_base64 = base64.b64encode(NFE.encode()).decode()
+    linha = executar("capivara_fiscal", {"acao": "nota_linha", "entrada": em_base64}, {})
+    assert linha["resultado"]["valor_total"] == 50
+    assert linha["resultado"]["emissao"] == "2026-11-03T10:15:00"  # pronto para planilha
+    itens = executar("capivara_fiscal", {"acao": "nota_itens", "entrada": NFE}, {})["resultado"]
+    assert itens == [
+        {
+            **itens[0],
+            "descricao": "Caneca",
+            "quantidade": 2.0,
+            "numero": "1234",
+            "emitente": "Capivara Comércio Ltda",
+        }
+    ]
+    servico = executar("capivara_fiscal", {"acao": "nota_linha", "entrada": NFSE}, {})["resultado"]
+    assert servico["tipo"] == "NFS-e" and servico["iss"] == 4
+    assert (
+        executar("capivara_fiscal", {"acao": "nota_itens", "entrada": NFSE}, {})["resultado"] == []
+    )
+    with pytest.raises(ValueError, match="nem base64"):
+        executar("capivara_fiscal", {"acao": "nota_ler", "entrada": "isso não é xml"}, {})
+    with pytest.raises(ValueError, match="Informe o XML"):
+        executar("capivara_fiscal", {"acao": "nota_ler", "entrada": ""}, {})

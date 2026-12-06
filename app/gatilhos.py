@@ -1,4 +1,4 @@
-"""Gatilhos que vigiam dados (estilo Zapier): banco de dados e planilhas.
+"""Gatilhos que vigiam dados (estilo Zapier): banco de dados, planilhas e caixa de e-mail.
 
 O agendador chama :func:`verificar_gatilhos` a cada volta. Para cada fluxo **ativo** cujo
 primeiro nó é um gatilho de dados, a verificação acontece no intervalo configurado e cada
@@ -10,6 +10,10 @@ O progresso fica no SQLite do Cloud (tabelas ``gatilhos`` e ``gatilhos_vistos``)
 - ``gatilhos_vistos`` guarda, por chave, o último valor visto (status do pedido, data da
   última compra, hash da linha) para não repetir disparos.
 
+E-mail (``gatilho_email``): o cursor é o maior UID já lido da pasta IMAP (com o
+``UIDVALIDITY``, que muda se o servidor renumerar a pasta). Cada e-mail novo com anexo da
+extensão pedida dispara o fluxo com remetente, assunto, texto e os anexos em base64.
+
 Na primeira verificação o gatilho só marca o ponto de partida (não dispara para o que já
 existia), a menos que ``processar_existentes`` esteja ligado. Mudou a configuração do
 gatilho, o progresso recomeça.
@@ -17,6 +21,7 @@ gatilho, o progresso recomeça.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -32,8 +37,12 @@ from .config import FUSO
 
 logger = logging.getLogger("capivara_cloud.gatilhos")
 
-TIPOS_SENTINELA = {"gatilho_banco", "gatilho_planilha"}
-ROTULOS_GATILHO = {"gatilho_banco": "banco", "gatilho_planilha": "planilha"}
+TIPOS_SENTINELA = {"gatilho_banco", "gatilho_planilha", "gatilho_email"}
+ROTULOS_GATILHO = {
+    "gatilho_banco": "banco",
+    "gatilho_planilha": "planilha",
+    "gatilho_email": "email",
+}
 MODOS_BANCO = ["novo_registro", "registro_alterado", "sem_atividade", "prazo", "agenda", "consulta"]
 MODOS_PLANILHA = ["nova_linha", "linha_alterada"]
 LIMITE_PADRAO = 50
@@ -668,6 +677,130 @@ def _coletar_planilha(
     return eventos
 
 
+# --------------------------------------------------------------------------- e-mail
+
+LIMITE_ANEXO = 5 * 1024 * 1024  # por anexo; maiores são ignorados (e contados)
+LIMITE_TEXTO_EMAIL = 2000
+
+
+def _extensoes(config: dict[str, Any]) -> tuple[str, ...]:
+    bruto = str(config.get("extensoes") or "").replace(";", ",").replace(" ", ",")
+    return tuple(
+        "." + parte.strip().lower().lstrip(".") for parte in bruto.split(",") if parte.strip()
+    )
+
+
+def _uids(imap: Any, criterio: str) -> list[int]:
+    status, dados = imap.uid("search", None, criterio)
+    if status != "OK":
+        raise ValueError("Falha ao pesquisar mensagens no IMAP.")
+    return sorted({int(parte) for parte in (dados[0] or b"").split() if parte.isdigit()})
+
+
+def _uidvalidity(imap: Any) -> str:
+    _, dados = imap.response("UIDVALIDITY")
+    valor = (dados or [b""])[0] or b""
+    return valor.decode() if isinstance(valor, bytes) else str(valor)
+
+
+def _mensagem_sem_marcar(imap: Any, uid: int) -> Any:
+    """Baixa a mensagem sem marcá-la como lida (BODY.PEEK)."""
+    import email
+    from email import policy
+
+    status, dados = imap.uid("fetch", str(uid), "(BODY.PEEK[])")
+    if status != "OK":
+        raise ValueError(f"Mensagem UID {uid} não encontrada.")
+    bruto = next((item[1] for item in dados or [] if isinstance(item, tuple)), None)
+    if not bruto:
+        return None
+    return email.message_from_bytes(bruto, policy=policy.default)
+
+
+def _entrada_email(config: dict[str, Any], msg: Any, uid: int) -> dict[str, Any] | None:
+    """Entrada do fluxo, ou ``None`` se o e-mail não passa nos filtros/anexos."""
+    from .connectors import _anexos_email, _cabecalho, _corpo_email, _email_resumo
+
+    remetente = str(config.get("remetente") or "").strip().lower()
+    assunto = str(config.get("assunto_contem") or "").strip().lower()
+    if remetente and remetente not in _cabecalho(msg, "From").lower():
+        return None
+    if assunto and assunto not in _cabecalho(msg, "Subject").lower():
+        return None
+    extensoes = _extensoes(config)
+    anexos, grandes = [], 0
+    for anexo in _anexos_email(msg):
+        if extensoes and not anexo["nome"].lower().endswith(extensoes):
+            continue
+        if anexo["tamanho"] > LIMITE_ANEXO:
+            grandes += 1
+            continue
+        anexos.append(
+            {
+                "nome": anexo["nome"],
+                "mime": anexo["mime"],
+                "tamanho": anexo["tamanho"],
+                "conteudo": base64.b64encode(anexo["dados"]).decode("ascii"),
+            }
+        )
+    if not anexos and _ligado(config.get("so_com_anexo", True)):
+        return None
+    resumo = _email_resumo(msg, uid, 0, "")
+    return {
+        "uid": uid,
+        "de": resumo["de"],
+        "para": resumo["para"],
+        "assunto": resumo["assunto"],
+        "data": resumo["data"],
+        "texto": _corpo_email(msg)["texto"][:LIMITE_TEXTO_EMAIL],
+        "anexos": anexos,
+        "total_anexos": len(anexos),
+        "anexos_ignorados_por_tamanho": grandes,
+    }
+
+
+def _coletar_email(
+    workflow_id: str, config: dict[str, Any], estado: dict[str, Any], *, amostra: bool = False
+) -> list[Evento]:
+    from .connectors import _email_credencial, _imap_conectar, _imap_pasta
+
+    marcar = _ligado(config.get("marcar_lido", True)) and not amostra
+    imap = _imap_conectar(_email_credencial(config))
+    try:
+        _imap_pasta(imap, config.get("pasta"), readonly=not marcar)
+        if amostra:
+            for uid in reversed(_uids(imap, "ALL")[-AMOSTRAS:]):
+                msg = _mensagem_sem_marcar(imap, uid)
+                entrada = _entrada_email(config, msg, uid) if msg is not None else None
+                if entrada:
+                    return [Evento(entrada)]
+            return []
+        validade = _uidvalidity(imap)
+        cursor = estado.get("cursor") if isinstance(estado.get("cursor"), dict) else {}
+        if not estado.get("iniciado") or cursor.get("validade") != validade:
+            todos = _uids(imap, "ALL")
+            base = todos[-1] if todos else 0
+            if _ligado(config.get("processar_existentes")) and not estado.get("iniciado"):
+                nao_lidos = _uids(imap, "UNSEEN")
+                base = nao_lidos[0] - 1 if nao_lidos else base
+            db.salvar_cursor_gatilho(workflow_id, {"validade": validade, "uid": base})
+            cursor = {"validade": validade, "uid": base}
+            if base == (todos[-1] if todos else 0):
+                return []
+        ultimo = int(cursor.get("uid") or 0)
+        novos = [uid for uid in _uids(imap, f"UID {ultimo + 1}:*") if uid > ultimo]
+        eventos = []
+        for uid in novos[: _limite(config)]:
+            msg = _mensagem_sem_marcar(imap, uid)
+            entrada = _entrada_email(config, msg, uid) if msg is not None else None
+            if entrada and marcar:
+                imap.uid("store", str(uid), "+FLAGS", "(\\Seen)")
+            eventos.append(Evento(entrada, cursor={"validade": validade, "uid": uid}))
+        return eventos
+    finally:
+        imap.logout()
+
+
 # --------------------------------------------------------------------------- motor
 
 
@@ -683,6 +816,8 @@ def coletar(
         return _coletar_banco(workflow_id, config, estado, amostra=amostra)
     if tipo == "gatilho_planilha":
         return _coletar_planilha(workflow_id, config, estado, amostra=amostra)
+    if tipo == "gatilho_email":
+        return _coletar_email(workflow_id, config, estado, amostra=amostra)
     raise ValueError(f"Gatilho de dados desconhecido: {tipo}")
 
 
@@ -690,6 +825,11 @@ def amostra(tipo: str, config: dict[str, Any]) -> dict[str, Any]:
     """Registro mais recente que o gatilho aceitaria; usado ao rodar o fluxo à mão."""
     eventos = [evento for evento in coletar(tipo, "", config, {}, amostra=True) if evento.entrada]
     if not eventos:
+        if tipo == "gatilho_email":
+            raise ValueError(
+                "Nenhum dos últimos e-mails da pasta passa nos filtros (anexo, remetente, "
+                "assunto) para usar como amostra."
+            )
         raise ValueError("O gatilho não encontrou nenhum registro para usar como amostra.")
     aceitos = [evento.entrada for evento in eventos if not _ignorar(config, evento.entrada)]
     return aceitos[0] if aceitos else eventos[0].entrada
@@ -796,6 +936,10 @@ def verificar_gatilhos(workflow_id: str | None = None) -> dict[str, int]:
 
 
 def resumo(tipo: str, config: dict[str, Any]) -> str:
+    if tipo == "gatilho_email":
+        extensoes = ", ".join(_extensoes(config)) or "qualquer anexo"
+        filtro = f" de {config['remetente']}" if config.get("remetente") else ""
+        return f"e-mail{filtro} em {config.get('pasta') or 'INBOX'} · {extensoes}"
     if tipo == "gatilho_planilha":
         fonte = "Excel" if config.get("fonte") == "excel" else "Google Sheets"
         modo = "linha alterada" if config.get("modo") == "linha_alterada" else "nova linha"
@@ -1107,4 +1251,67 @@ CONECTOR_PLANILHA: dict[str, Any] = {
     ],
 }
 
-CONECTORES = [CONECTOR_BANCO, CONECTOR_PLANILHA]
+CONECTOR_EMAIL: dict[str, Any] = {
+    "tipo": "gatilho_email",
+    "nome": "E-mail com anexo",
+    "categoria": "Gatilhos",
+    "conjunto": "Gatilhos",
+    "icone": "✉",
+    "cor": "#1FA463",
+    "descricao": "Dispara o fluxo a cada e-mail novo (IMAP), com os anexos para usar nos passos.",
+    "docs": "https://datatracker.ietf.org/doc/html/rfc9051",
+    "entradas": 0,
+    "saidas": 1,
+    "credencial_tipo": "smtp",
+    "logo": "/static/img/logos/email.svg",
+    "campos": [
+        _campo(
+            "credencial",
+            "Conta de e-mail (IMAP)",
+            "credencial",
+            obrigatorio=True,
+            ajuda="Credencial de e-mail com imap_host, usuário e senha (de app).",
+        ),
+        _campo("pasta", "Pasta", placeholder="INBOX", padrao="INBOX"),
+        _campo(
+            "extensoes",
+            "Extensões dos anexos",
+            placeholder=".xml, .pdf",
+            padrao=".xml",
+            ajuda="Só esses anexos entram (vazio = todos). Cada anexo vem em base64.",
+        ),
+        _campo(
+            "so_com_anexo",
+            "Só e-mails com esses anexos",
+            "checkbox",
+            padrao=True,
+            ajuda="Desligado: todo e-mail novo dispara, com ou sem anexo.",
+        ),
+        _campo("remetente", "Remetente contém", placeholder="@fornecedor.com.br"),
+        _campo("assunto_contem", "Assunto contém", placeholder="nota fiscal"),
+        _campo(
+            "marcar_lido",
+            "Marcar como lido",
+            "checkbox",
+            padrao=True,
+            ajuda="Marca só os e-mails que dispararam o fluxo.",
+        ),
+        _campo(
+            "processar_existentes",
+            "Processar também os não lidos que já estão lá",
+            "checkbox",
+            padrao=False,
+            ajuda="Desligado: só reage aos e-mails que chegarem depois de ativar o fluxo.",
+        ),
+        _campo("intervalo_minutos", "Verificar a cada (min)", "number", padrao=5),
+        _campo(
+            "janela_envio",
+            "Só disparar entre",
+            placeholder="08:00-18:00",
+            ajuda="Opcional: fora do horário o gatilho espera.",
+        ),
+        _campo("limite", "Máximo por verificação", "number", padrao=LIMITE_PADRAO),
+    ],
+}
+
+CONECTORES = [CONECTOR_BANCO, CONECTOR_PLANILHA, CONECTOR_EMAIL]

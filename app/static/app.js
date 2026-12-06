@@ -35,7 +35,7 @@ const estado = {
   cacheBanco: {},
 };
 
-const GATILHOS_DE_DADOS = ["gatilho_banco", "gatilho_planilha"];
+const GATILHOS_DE_DADOS = ["gatilho_banco", "gatilho_planilha", "gatilho_email"];
 
 let VIEW_ATUAL = "dashboard";
 let toastTimer = null;

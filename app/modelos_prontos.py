@@ -297,7 +297,7 @@ def _grafo(passos: list[dict[str, Any]]) -> dict[str, Any]:
             categoria="gatilho" if gatilho else "acao",
             icone=passo["icone"],
             entradas=0 if gatilho else 1,
-            saidas=0 if indice == total else 1,
+            saidas=0 if indice == total else passo.get("saidas", 1),
             conexoes_entrada=[] if gatilho else [(str(indice - 1), "input_1")],
             conexoes_saida=[] if indice == total else [(str(indice + 1), "output_1")],
         )
@@ -682,6 +682,73 @@ def _banco_para_planilha(p: dict[str, Any], _canal: str) -> dict[str, Any]:
         },
     )
     return _grafo([gatilho, sheets])
+
+
+# Colunas da planilha de notas (cabeçalho sugerido → valor da linha lida pelo nó Fiscal).
+COLUNAS_NOTAS = [
+    ("Emissão", "{{ ultimo.resultado.emissao }}"),
+    ("Tipo", "{{ ultimo.resultado.tipo }}"),
+    ("Número", "{{ ultimo.resultado.numero }}"),
+    ("Emitente/Prestador", "{{ ultimo.resultado.emitente_nome }}"),
+    ("CNPJ do emitente", "{{ ultimo.resultado.emitente_documento }}"),
+    ("Destinatário/Tomador", "{{ ultimo.resultado.destinatario_nome }}"),
+    ("Valor total", "{{ ultimo.resultado.valor_total }}"),
+    ("ICMS", "{{ ultimo.resultado.icms }}"),
+    ("ISS", "{{ ultimo.resultado.iss }}"),
+    ("Situação", "{{ ultimo.resultado.situacao }}"),
+    ("Chave/Código", "{{ ultimo.resultado.chave }}"),
+    ("Recebido de", "{{ entrada.de }}"),
+    ("Arquivo", "{{ item.nome }}"),
+]
+
+
+def _notas_por_email(p: dict[str, Any], _canal: str) -> dict[str, Any]:
+    gatilho = _passo(
+        "gatilho_email",
+        "Chegou e-mail com XML",
+        "✉",
+        {
+            "credencial": p["credencial_email"],
+            "pasta": p["pasta_email"] or "INBOX",
+            "extensoes": ".xml",
+            "so_com_anexo": True,
+            "remetente": p["remetente"],
+            "assunto_contem": "",
+            "marcar_lido": True,
+            "processar_existentes": False,
+            "intervalo_minutos": int(float(p["intervalo_minutos"] or 10)),
+            "janela_envio": "",
+            "limite": 20,
+        },
+    )
+    cada = {
+        **_passo(
+            "para_cada",
+            "Para cada XML",
+            "↻",
+            {"lista": "{{ entrada.anexos }}", "limite": 50},
+        ),
+        "saidas": 2,
+    }
+    ler = _passo(
+        "capivara_fiscal",
+        "Ler a nota fiscal",
+        "🧾",
+        {"acao": "nota_linha", "entrada": "{{ item.conteudo }}", "_continuar_em_erro": False},
+    )
+    sheets = _passo(
+        "google_sheets",
+        "Adicionar linha na planilha",
+        "G",
+        {
+            "credencial": p["credencial_google"],
+            "spreadsheet_id": p["spreadsheet_id"],
+            "range": p["intervalo_planilha"],
+            "acao": "append",
+            "valores": [[valor for _, valor in COLUNAS_NOTAS]],
+        },
+    )
+    return _grafo([gatilho, cada, ler, sheets])
 
 
 # --------------------------------------------------------------------------- catálogo
@@ -1091,6 +1158,56 @@ _PLANILHA_GOOGLE = [
 
 _UNICOS: list[dict[str, Any]] = [
     {
+        "id": "notas-por-email",
+        "area": "Financeiro",
+        "canal": "dados",
+        "canal_nome": "E-mail → Planilha",
+        "gatilho": "E-mail",
+        "titulo": "Notas fiscais do e-mail para a planilha",
+        "descricao": "Cada XML de nota (NF-e, NFC-e ou NFS-e) que chegar por e-mail vira uma "
+        "linha no Google Sheets: emissão, número, emitente, valor, impostos e chave.",
+        "passos": [
+            "Chegou e-mail com XML",
+            "Lê cada nota (NF-e, NFC-e ou NFS-e)",
+            "Adiciona a linha na planilha",
+        ],
+        "montar": _notas_por_email,
+        "parametros": [
+            _cred(
+                "credencial_email",
+                "Conta de e-mail",
+                "smtp",
+                "Credencial de e-mail com IMAP (imap_host, usuário e senha de app).",
+                grupo="E-mail",
+            ),
+            _p("pasta_email", "Pasta", padrao="INBOX", grupo="E-mail", obrigatorio=False),
+            _p(
+                "remetente",
+                "Só de quem contém",
+                grupo="E-mail",
+                obrigatorio=False,
+                ajuda="Opcional: ex. @fornecedor.com.br. Vazio = qualquer remetente.",
+            ),
+            _p(
+                "intervalo_minutos",
+                "Verificar a cada (min)",
+                "number",
+                padrao=10,
+                grupo="E-mail",
+            ),
+            *_PLANILHA_GOOGLE,
+            _p(
+                "intervalo_planilha",
+                "Onde adicionar",
+                padrao="Notas!A1",
+                grupo="Planilha",
+                ajuda="Deixe na 1ª linha da aba os cabeçalhos: "
+                + ", ".join(rotulo for rotulo, _ in COLUNAS_NOTAS)
+                + ".",
+            ),
+        ],
+    },
+    {
         "id": "admissao",
         "area": "RH e pessoas",
         "canal": "email",
@@ -1264,7 +1381,8 @@ from .modelos_fichas import FICHAS as _FICHAS  # noqa: E402
 
 # Fichas da comunidade (app/fichas_comunidade/*.json), validadas na carga.
 _FICHAS_COMUNIDADE, FRASES_COMUNIDADE = _carregar_comunidade(
-    ids_existentes={f.id for f in _FICHAS} | {s["id"] for s in _SITUACOES}
+    ids_existentes={f.id for f in _FICHAS}
+    | {s["id"] for s in _SITUACOES}
     | {item["id"] for item in _UNICOS}
 )
 _MODELOS_FICHAS, _MONTADORES_FICHAS, _ORIGENS_FICHAS = _compilar([*_FICHAS, *_FICHAS_COMUNIDADE])

@@ -612,6 +612,15 @@ FRASES: dict[str, list[str]] = {
         "lembrete do workshop",
         "evento nas próximas 24 horas lembrar",
     ],
+    "notas-por-email": [
+        "xml das notas fiscais que chegam por email para a planilha",
+        "ler nota fiscal recebida no email e lançar no sheets",
+        "fornecedor manda nfe por email quero controlar numa planilha",
+        "importar xml de nfe do email automaticamente",
+        "planilha com todas as notas de compra que recebo",
+        "lançar nota de serviço nfse recebida por email",
+        "organizar notas fiscais do email para a contabilidade",
+    ],
     "planilha-para-banco": [
         "copiar linhas da planilha para o banco",
         "cada linha nova no google sheets gravar no banco de dados",

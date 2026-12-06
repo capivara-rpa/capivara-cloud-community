@@ -1,4 +1,4 @@
-"""Nós de funções Capivara: Datas, Números, Variáveis, Texto e Documentos BR.
+"""Nós de funções Capivara: Datas, Números, Variáveis, Texto, Documentos BR e Fiscal.
 
 Cada ação é declarada uma vez em ``_ACOES_*`` com a função que executa e os
 campos que usa; o catálogo (campos com ``mostrar_se``) é gerado a partir disso.
@@ -13,7 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from .capivara import datas, numeros, texto, validacao, variaveis
+from .capivara import datas, fiscal, numeros, texto, validacao, variaveis
 from .template import json_ou_texto
 
 Config = dict[str, Any]
@@ -472,6 +472,48 @@ _ACOES_DOCUMENTOS: dict[str, Acao] = {
 }
 
 
+# ------------------------------------------------------------- fiscal
+def _xml(c: Config) -> str | bytes:
+    """XML da nota: texto (``<...``) ou base64 (ex.: anexo de e-mail)."""
+    import base64
+    import binascii
+
+    valor = _texto(c).strip()
+    if not valor:
+        raise ValueError("Informe o XML da nota (texto ou base64) na entrada.")
+    if valor.startswith("<"):
+        return valor
+    try:
+        return base64.b64decode(valor, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("A entrada não é XML nem base64 de um XML.") from exc
+
+
+def _itens_da_nota(c: Config) -> list[dict[str, Any]]:
+    nota = fiscal.ler_nota(_xml(c))
+    emitente = (nota.get("emitente") or nota.get("prestador") or {}).get("nome", "")
+    return [
+        {**item, "numero": nota["numero"], "emitente": emitente, "chave": nota["chave"]}
+        for item in nota.get("itens") or []
+    ]
+
+
+def _linha_da_nota(c: Config) -> dict[str, Any]:
+    """Uma linha pronta para planilha: campo sem valor vira célula vazia (não ``None``)."""
+    linha = fiscal._linha_nota(fiscal.ler_nota(_xml(c)))
+    return {campo: "" if valor is None else valor for campo, valor in linha.items()}
+
+
+_F = ("entrada",)
+_ACOES_FISCAL: dict[str, Acao] = {
+    "cnpj_consultar": Acao(lambda c: fiscal.consultar_cnpj(_texto(c)), _F),
+    "cep_consultar": Acao(lambda c: fiscal.consultar_cep(_texto(c)), _F),
+    "nota_ler": Acao(lambda c: fiscal.ler_nota(_xml(c)), _F),
+    "nota_linha": Acao(_linha_da_nota, _F),
+    "nota_itens": Acao(_itens_da_nota, _F),
+}
+
+
 # ---------------------------------------------------------- catálogo
 _ROTULOS = {
     "entrada": ("Entrada", "textarea", "Valor, texto, data ou JSON — aceita {{ ultimo.json }}."),
@@ -569,6 +611,15 @@ _NOS: dict[str, tuple[str, str, str, str, dict[str, Acao], str]] = {
         "CPF, CNPJ, PIS, placa, RENAVAM, cartão, chave NF-e, boleto e chave Pix.",
         _ACOES_DOCUMENTOS,
         "cpf_validar",
+    ),
+    "capivara_fiscal": (
+        "Fiscal: CNPJ, CEP e notas",
+        "🧾",
+        "#B45309",
+        "Consultar CNPJ na Receita e CEP; ler XML de NF-e, NFC-e e NFS-e (linha pronta"
+        " para planilha e itens da nota).",
+        _ACOES_FISCAL,
+        "cnpj_consultar",
     ),
 }
 

@@ -196,6 +196,10 @@ def test_modelos_funcionam_ponta_a_ponta_no_banco_de_exemplo(whatsapp, monkeypat
         return {"ok": 1}
 
     monkeypatch.setattr(connectors, "_google_sheets", sheets)
+    from tests.apoio_imap import NFE_XML, CaixaIMAP, mensagem
+
+    caixa = CaixaIMAP([mensagem(anexos=[("nota.xml", NFE_XML.encode())])])
+    monkeypatch.setattr(connectors, "_imap_conectar", caixa.conectar)
     valores = {
         "credencial_banco": modelos_prontos.CREDENCIAL_EXEMPLO,
         "credencial_email": "smtp_teste",
@@ -231,8 +235,17 @@ def test_modelos_funcionam_ponta_a_ponta_no_banco_de_exemplo(whatsapp, monkeypat
     assert pix[0]["valor"] == 120.0 and pix[0]["descricao"] == "Pedido 5"
     teams = next(c for tipo, c in enviados if tipo == "teams")
     assert "Gabi Melo (Analista)" in teams["texto"]
-    planilha_nova = next(c for tipo, c in enviados if tipo == "sheets")
-    assert planilha_nova["valores"] == [[5, 3, 120.0, "aguardando_pagamento"]]
+    planilhas = [c["valores"][0] for tipo, c in enviados if tipo == "sheets"]
+    assert [5, 3, 120.0, "aguardando_pagamento"] in planilhas
+    nota = next(linha for linha in planilhas if "NF-e" in linha)
+    assert nota[:5] == [
+        "2026-11-03T10:15:00",
+        "NF-e",
+        "1234",
+        "Fornecedor Capivara Ltda",
+        "11222333000181",
+    ]
+    assert nota[6] == 50.0 and nota[-2:] == ["nfe@fornecedor.com.br", "nota.xml"]
 
 
 def test_planilha_para_banco_monta_insert_seguro():
@@ -254,7 +267,7 @@ def test_planilha_para_banco_monta_insert_seguro():
 
 def test_api_de_modelos_gatilhos_e_bancos(cliente):
     modelos = cliente.get("/api/modelos")
-    assert modelos.status_code == 200 and len(modelos.json()) == 139
+    assert modelos.status_code == 200 and len(modelos.json()) == 140
 
     exemplo = cliente.post("/api/modelos/banco-exemplo")
     assert exemplo.status_code == 201, exemplo.text
