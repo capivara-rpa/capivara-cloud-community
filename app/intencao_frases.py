@@ -612,6 +612,15 @@ FRASES: dict[str, list[str]] = {
         "lembrete do workshop",
         "evento nas próximas 24 horas lembrar",
     ],
+    "regua-cobranca": [
+        "régua de cobrança completa com pix",
+        "lembrar antes do vencimento mandar pix no dia e cobrar o atraso",
+        "cobrança automática do cliente com aviso antes e depois do vencimento",
+        "enviar pix no dia do vencimento e dar baixa quando pagar",
+        "fluxo de cobrança que para quando o cliente paga",
+        "automatizar a cobrança das faturas do começo ao fim",
+        "lembrete de fatura, pix e aviso de inadimplência numa sequência só",
+    ],
     "notas-por-email": [
         "xml das notas fiscais que chegam por email para a planilha",
         "ler nota fiscal recebida no email e lançar no sheets",

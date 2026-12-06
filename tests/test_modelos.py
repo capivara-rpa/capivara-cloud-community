@@ -211,8 +211,8 @@ def test_modelos_funcionam_ponta_a_ponta_no_banco_de_exemplo(whatsapp, monkeypat
     }
     do_catalogo = {ficha.id for ficha in FICHAS}  # testados em test_modelos_catalogo.py
     for modelo in modelos_prontos.MODELOS:
-        if modelo["situacao"] in do_catalogo:
-            continue
+        if modelo["situacao"] in do_catalogo | {"regua-cobranca"}:
+            continue  # a régua pausa nas esperas: testada em test_regua_cobranca.py
         workflow = modelos_prontos.usar(modelo["id"], valores)
         assert workflow["ativo"] is False
         execucao = executar_workflow(workflow, {}, "manual")
@@ -267,7 +267,7 @@ def test_planilha_para_banco_monta_insert_seguro():
 
 def test_api_de_modelos_gatilhos_e_bancos(cliente):
     modelos = cliente.get("/api/modelos")
-    assert modelos.status_code == 200 and len(modelos.json()) == 140
+    assert modelos.status_code == 200 and len(modelos.json()) == 142
 
     exemplo = cliente.post("/api/modelos/banco-exemplo")
     assert exemplo.status_code == 201, exemplo.text

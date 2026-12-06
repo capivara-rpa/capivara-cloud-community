@@ -90,7 +90,7 @@ def _banco_sintetico(modelo: dict, ficha) -> str:
 
 def test_catalogo_gera_114_modelos_em_todas_as_areas():
     assert len(MODELOS_FICHAS) == 114
-    assert len(modelos_prontos.MODELOS) == 140
+    assert len(modelos_prontos.MODELOS) == 142
     assert {m["area"] for m in modelos_prontos.MODELOS} == set(modelos_prontos.AREAS)
     for modelo in MODELOS_FICHAS:
         nomes = [p["nome"] for p in modelo["parametros"]]

@@ -375,6 +375,17 @@ def _buscar_registro(config: dict[str, Any], cred: dict[str, Any]) -> dict[str, 
         saida.update(fim=True, motivo=f"Nenhum registro em {tabela} com {coluna} = {valor}.")
     elif exigir and registro.get(exigir) in (None, ""):
         saida.update(fim=True, motivo=f"Registro sem '{exigir}'; fluxo encerrado sem envio.")
+    else:
+        coluna_regra = str(config.get("continuar_se_coluna") or "").strip()
+        if coluna_regra:
+            esperado = str(config.get("continuar_se_valor") or "").strip()
+            atual = str(registro.get(coluna_regra, "")).strip()
+            if atual.lower() != esperado.lower():
+                saida.update(
+                    fim=True,
+                    motivo=f"{coluna_regra} = '{atual}' (esperado '{esperado}'); "
+                    "fluxo encerrado sem erro.",
+                )
     return saida
 
 
@@ -441,6 +452,21 @@ CONECTOR: dict[str, Any] = {
             "coluna",
             placeholder="email",
             ajuda="Opcional: se o registro não tiver este campo, o fluxo para sem erro.",
+            mostrar_se={"acao": ["buscar_registro"]},
+        ),
+        _campo(
+            "continuar_se_coluna",
+            "Só continuar se a coluna",
+            "coluna",
+            placeholder="status",
+            ajuda="Opcional: com o valor abaixo, o fluxo para sem erro se o registro mudou "
+            "(ex.: a cobrança já foi paga).",
+            mostrar_se={"acao": ["buscar_registro"]},
+        ),
+        _campo(
+            "continuar_se_valor",
+            "for igual a",
+            placeholder="aberto",
             mostrar_se={"acao": ["buscar_registro"]},
         ),
         _campo(

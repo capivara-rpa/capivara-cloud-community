@@ -684,6 +684,183 @@ def _banco_para_planilha(p: dict[str, Any], _canal: str) -> dict[str, Any]:
     return _grafo([gatilho, sheets])
 
 
+# --------------------------------------------------------------------------- régua de cobrança
+
+
+def _grafo_com_ramos(
+    passos: list[dict[str, Any]],
+    ligacoes: list[tuple[int, int, int]],
+    ramo: set[int],
+    por_linha: int = 5,
+) -> dict[str, Any]:
+    """Grafo com desvios: ``ligacoes`` = (origem, saída, destino), nós numerados a partir de 1.
+
+    O caminho principal é distribuído em linhas de ``por_linha`` blocos (cabe na tela sem
+    rolar de lado); cada nó em ``ramo`` fica logo abaixo do nó que leva até ele.
+    """
+    posicoes: dict[int, tuple[int, int]] = {}
+    principal = [indice for indice in range(1, len(passos) + 1) if indice not in ramo]
+    for ordem, indice in enumerate(principal):
+        posicoes[indice] = (ordem % por_linha, ordem // por_linha)
+    linhas = max(linha for _, linha in posicoes.values()) + 1
+    for origem, _, destino in ligacoes:
+        if destino in ramo:
+            coluna, _linha = posicoes[origem]
+            posicoes[destino] = (coluna, linhas)
+    dados: dict[str, Any] = {}
+    for indice, passo in enumerate(passos, start=1):
+        coluna, linha = posicoes[indice]
+        saidas_usadas = [saida for origem, saida, _ in ligacoes if origem == indice]
+        dados[str(indice)] = _no(
+            indice,
+            passo["tipo"],
+            passo["nome"],
+            passo["config"],
+            120 + coluna * 300,
+            120 + linha * 190,
+            categoria="gatilho" if indice == 1 else "acao",
+            icone=passo["icone"],
+            entradas=0 if indice == 1 else 1,
+            saidas=max(saidas_usadas, default=0),
+        )
+    for origem, saida, destino in ligacoes:
+        dados[str(origem)]["outputs"][f"output_{saida}"]["connections"].append(
+            {"node": str(destino), "input": "input_1"}
+        )
+        dados[str(destino)]["inputs"]["input_1"]["connections"].append(
+            {"node": str(origem), "input": f"output_{saida}"}
+        )
+    return {"drawflow": {"Home": {"data": dados}}}
+
+
+def _mensagem(
+    p: dict[str, Any], canal: str, etapa: str, variaveis: list[str], nome: str
+) -> dict[str, Any]:
+    """E-mail ou WhatsApp de uma etapa da régua (``assunto_<etapa>``/``template_<etapa>``)."""
+    if canal == "email":
+        return _passo(
+            "email",
+            f"{nome} por e-mail",
+            "✉",
+            {
+                "acao": "enviar",
+                "credencial": p["credencial_email"],
+                "para": _e(p["coluna_email"], CLIENTE),
+                "assunto": p[f"assunto_{etapa}"],
+                "corpo": p[f"mensagem_{etapa}"],
+                "html": "não",
+            },
+        )
+    return _passo(
+        "whatsapp",
+        f"{nome} no WhatsApp",
+        "W",
+        {
+            "acao": "template",
+            "credencial": p["credencial_whatsapp"],
+            "para": _e(p["coluna_telefone"], CLIENTE),
+            "normalizar_br": True,
+            "template": p[f"template_{etapa}"],
+            "idioma": p["idioma_whatsapp"],
+            "parametros": "\n".join(variaveis),
+        },
+    )
+
+
+def _conferir_cobranca(p: dict[str, Any], nome: str) -> dict[str, Any]:
+    return _passo(
+        "banco_dados",
+        nome,
+        "⛁",
+        {
+            "acao": "buscar_registro",
+            "credencial": p["credencial_banco"],
+            "tabela": p["tabela_cobrancas"],
+            "coluna": p["coluna_id_cobranca"],
+            "valor": _e(p["coluna_id_cobranca"]),
+            "continuar_se_coluna": p["coluna_status_cobranca"],
+            "continuar_se_valor": p["status_aberto"],
+        },
+    )
+
+
+def _esperar_dias(p: dict[str, Any], canal: str, dias: int, nome: str) -> dict[str, Any]:
+    return _passo(
+        "esperar",
+        nome,
+        "⏳",
+        {
+            "quantidade": dias,
+            "unidade": "dias",
+            "contato": _e(_contato(p, canal), CLIENTE),
+            "sair_se_converteu": False,
+        },
+    )
+
+
+def _regua_cobranca(p: dict[str, Any], canal: str) -> dict[str, Any]:
+    """Lembrete antes → Pix no vencimento → baixa automática se pagou, ou aviso de atraso."""
+    antes = max(1, int(float(p["dias_antes"])))
+    depois = max(1, int(float(p["dias_depois"])))
+    nome, valor = _e(p["coluna_nome"], CLIENTE), _e(p["coluna_valor_cobranca"])
+    vencimento = "{{ entrada.data_prazo }}"
+    pix_copia_e_cola = "{{ passos.6.json.qr_code }}"
+    passos = [
+        _cobranca_gatilho(p, "antes", antes, f"Vence em {antes} dia(s)"),  # 1
+        _buscar_cliente(p, p["coluna_cliente_cobranca"], _contato(p, canal)),  # 2
+        _mensagem(p, canal, "lembrete", [nome, valor, vencimento], "Lembrete"),  # 3
+        _esperar_dias(p, canal, antes, "Espera até o vencimento"),  # 4
+        _conferir_cobranca(p, "Ainda em aberto?"),  # 5
+        _passo(  # 6
+            "pushinpay",
+            "Gerar PIX",
+            "₱",
+            {
+                "acao": "criar_cobranca_pix",
+                "credencial": p["credencial_pushinpay"],
+                "valor": _e(p["coluna_valor_cobranca"], "passos.5.registro"),
+                "descricao": f"Cobrança {_e(p['coluna_id_cobranca'])}",
+            },
+        ),
+        _mensagem(p, canal, "pix", [nome, valor, pix_copia_e_cola], "PIX do vencimento"),  # 7
+        _esperar_dias(p, canal, depois, f"Espera {depois} dia(s)"),  # 8
+        _passo(  # 9
+            "pushinpay",
+            "O PIX foi pago?",
+            "₱",
+            {
+                "acao": "consultar_transacao",
+                "credencial": p["credencial_pushinpay"],
+                "id": "{{ passos.6.json.id }}",
+            },
+        ),
+        _passo(  # 10
+            "condicao",
+            "Pago?",
+            "?",
+            {"campo": "{{ passos.9.pago }}", "operador": "==", "valor": "True"},
+        ),
+        _passo(  # 11 (saída 1: pago)
+            "banco_dados",
+            "Baixa automática",
+            "⛁",
+            {
+                "acao": "executar",
+                "credencial": p["credencial_banco"],
+                "sql": f"UPDATE {p['tabela_cobrancas']} SET {p['coluna_status_cobranca']} = ? "
+                f"WHERE {p['coluna_id_cobranca']} = ?",
+                "parametros": [p["status_pago"], _e(p["coluna_id_cobranca"])],
+            },
+        ),
+        _conferir_cobranca(p, "Ainda em aberto?"),  # 12 (saída 2: não pago)
+        _mensagem(  # 13
+            p, canal, "atraso", [nome, valor, vencimento, pix_copia_e_cola], "Aviso de atraso"
+        ),
+    ]
+    ligacoes = [(i, 1, i + 1) for i in range(1, 10)] + [(10, 1, 11), (10, 2, 12), (12, 1, 13)]
+    return _grafo_com_ramos(passos, ligacoes, ramo={11})
+
+
 # Colunas da planilha de notas (cabeçalho sugerido → valor da linha lida pelo nó Fiscal).
 COLUNAS_NOTAS = [
     ("Emissão", "{{ ultimo.resultado.emissao }}"),
@@ -1156,7 +1333,131 @@ _PLANILHA_GOOGLE = [
     ),
 ]
 
+_REGUA_TEXTOS = {
+    "lembrete": (
+        "Sua fatura vence em {{ entrada.data_prazo }}",
+        "Olá, {{ passos.2.registro.nome }}!\n\nSua fatura de R$ {{ entrada.valor }} vence em "
+        "{{ entrada.data_prazo }}. No dia do vencimento enviamos o PIX copia e cola para "
+        "facilitar o pagamento.",
+        "regua_lembrete",
+        "Olá, {{1}}! Sua fatura de R$ {{2}} vence em {{3}}. No dia enviamos o PIX para pagamento.",
+    ),
+    "pix": (
+        "Sua fatura vence hoje: PIX copia e cola",
+        "Olá, {{ passos.2.registro.nome }}!\n\nSua fatura de R$ {{ entrada.valor }} vence "
+        "hoje. Pague com o PIX copia e cola abaixo:\n\n{{ passos.6.json.qr_code }}\n\n"
+        "Se já pagou, desconsidere.",
+        "regua_pix",
+        "Olá, {{1}}! Sua fatura de R$ {{2}} vence hoje. PIX copia e cola: {{3}}",
+    ),
+    "atraso": (
+        "Fatura em atraso desde {{ entrada.data_prazo }}",
+        "Olá, {{ passos.2.registro.nome }}!\n\nAinda não identificamos o pagamento da fatura de "
+        "R$ {{ entrada.valor }}, vencida em {{ entrada.data_prazo }}. Para regularizar, use o "
+        "PIX copia e cola:\n\n{{ passos.6.json.qr_code }}\n\nSe já pagou, desconsidere.",
+        "regua_atraso",
+        "Olá, {{1}}! A fatura de R$ {{2}} venceu em {{3}} e ainda não identificamos o "
+        "pagamento. PIX copia e cola: {{4}}",
+    ),
+}
+_REGUA_ROTULOS = {"lembrete": "Lembrete", "pix": "PIX no vencimento", "atraso": "Aviso de atraso"}
+
+
+def _regua_parametros(canal: str) -> list[dict[str, Any]]:
+    mensagens: list[dict[str, Any]] = []
+    for etapa, (assunto, corpo, template, _texto) in _REGUA_TEXTOS.items():
+        rotulo = _REGUA_ROTULOS[etapa]
+        if canal == "email":
+            mensagens += [
+                _p(f"assunto_{etapa}", f"{rotulo}: assunto", padrao=assunto),
+                _p(
+                    f"mensagem_{etapa}",
+                    f"{rotulo}: mensagem",
+                    "textarea",
+                    padrao=corpo,
+                    ajuda="Aceita {{ variáveis }}.",
+                ),
+            ]
+        else:
+            mensagens.append(
+                _p(
+                    f"template_{etapa}",
+                    f"{rotulo}: template aprovado",
+                    padrao=template,
+                    ajuda="Texto sugerido no quadro abaixo.",
+                )
+            )
+    contato = _contato_email() if canal == "email" else _contato_whats()
+    whats = (
+        [] if canal == "email" else [_p("idioma_whatsapp", "Idioma dos templates", padrao="pt_BR")]
+    )
+    return [
+        _CRED_BANCO,
+        *_COBRANCAS,
+        *_CLIENTES,
+        _valor("status_aberto", "Status de cobrança em aberto", "aberto"),
+        _valor(
+            "status_pago",
+            "Status gravado na baixa",
+            "pago",
+            "Quando o PIX é pago, a cobrança recebe este status.",
+        ),
+        _numero("dias_antes", "Lembrete quantos dias antes", 3),
+        _numero("dias_depois", "Aviso de atraso quantos dias depois", 2),
+        _JANELA,
+        _cred(
+            "credencial_pushinpay",
+            "Conta PushinPay",
+            "pushinpay",
+            "Gera o PIX no vencimento e confere se foi pago.",
+            grupo="PIX",
+        ),
+        *contato,
+        *whats,
+        *mensagens,
+    ]
+
+
+def _regua(canal: str) -> dict[str, Any]:
+    return {
+        "id": f"regua-cobranca-{canal}",
+        "situacao": "regua-cobranca",
+        "area": "Financeiro",
+        "canal": canal,
+        "canal_nome": "E-mail" if canal == "email" else "WhatsApp",
+        "gatilho": "Banco de dados",
+        "publico": "cliente",
+        "titulo": "Régua de cobrança completa",
+        "descricao": "Lembrete antes do vencimento, PIX copia e cola no dia, aviso de atraso e "
+        "baixa automática quando o PIX é pago. Para sozinha se a cobrança sair de 'aberto'.",
+        "passos": [
+            "Cobrança vence em X dias",
+            "Lembrete ao cliente",
+            "No vencimento: PIX copia e cola",
+            "Pagou? Baixa automática no banco",
+            "Não pagou: aviso de atraso com o PIX",
+        ],
+        "montar": _regua_cobranca,
+        "parametros": _regua_parametros(canal),
+        # A régua usa 3 templates; a tela mostra os três para cadastrar no WhatsApp Manager.
+        "whatsapp_template": None
+        if canal == "email"
+        else {
+            "nome": ", ".join(t for _, _, t, _ in _REGUA_TEXTOS.values()),
+            "categoria": "UTILITY",
+            "corpo": "\n\n".join(f"{t}:\n{texto}" for _, _, t, texto in _REGUA_TEXTOS.values()),
+        },
+        "origens": {
+            "coluna_nome": CLIENTE,
+            "coluna_id_cobranca": "entrada",
+            "coluna_valor_cobranca": "entrada",
+        },
+    }
+
+
 _UNICOS: list[dict[str, Any]] = [
+    _regua("email"),
+    _regua("whatsapp"),
     {
         "id": "notas-por-email",
         "area": "Financeiro",
@@ -1359,7 +1660,7 @@ def _modelo(situacao: dict[str, Any], canal: str) -> dict[str, Any]:
 
 
 def _modelo_unico(item: dict[str, Any]) -> dict[str, Any]:
-    publico = {chave: valor for chave, valor in item.items() if chave != "montar"}
+    publico = {chave: valor for chave, valor in item.items() if chave not in ("montar", "origens")}
     return {
         "situacao": item["id"],
         "whatsapp_template": None,
@@ -1397,6 +1698,7 @@ _MONTADORES: dict[str, tuple[Callable[..., dict[str, Any]], str]] = {
     **{item["id"]: (item["montar"], item["canal"]) for item in _UNICOS},
 }
 _ORIGENS = {situacao["id"]: situacao.get("origens", {}) for situacao in _SITUACOES}
+_ORIGENS.update({item["situacao"]: item["origens"] for item in _UNICOS if "origens" in item})
 _MONTADORES.update(_MONTADORES_FICHAS)
 _ORIGENS.update(_ORIGENS_FICHAS)
 if len({modelo["id"] for modelo in MODELOS}) != len(MODELOS):
