@@ -33,6 +33,7 @@ _VAZIAS = set(
     vez vezes alguem algum alguma ser estar ficar tem ter quer deve mesmo ate apos depois antes
     entao tambem so somente apenas manda mandar enviar envia envie avisar avisa avise aviso
     notificar notifica notificacao mensagem mensagens lembrar lembra lembrete
+    assim for forem estiver estiverem tiver tiverem
     """.split()  # noqa: SIM905 - lista longa fica legível assim
 )
 
@@ -461,13 +462,39 @@ def _indice() -> tuple[dict[str, dict[str, Any]], dict[str, float]]:
     return construir_indice()
 
 
+@lru_cache(maxsize=1)
+def _raizes_variacoes() -> dict[str, dict[frozenset[str], tuple[str, ...]]]:
+    """Raízes das frases geradas (``intencao_variacoes``), calculadas uma vez só.
+
+    Muitas frases geradas viram o mesmo conjunto de raízes (só muda o molde ou o canal):
+    guarda cada conjunto uma vez, com as frases que o produzem.
+    """
+    from .intencao_variacoes import CANAIS, CANAIS_EQUIPE, MOLDES, gerar_frases
+
+    # Palavras que vêm só do molde ("assim que", "pelo") ou do canal ("no whats") não dizem
+    # nada sobre a situação: saem do conjunto.
+    ruido = set(_CANAIS)
+    for texto in (*MOLDES, *CANAIS, *CANAIS_EQUIPE):
+        ruido.update(raizes(texto.format(g="", a="")))
+    resultado: dict[str, dict[frozenset[str], tuple[str, ...]]] = {}
+    for situacao, frases in gerar_frases().items():
+        grupos: dict[frozenset[str], list[str]] = defaultdict(list)
+        for frase in frases:
+            grupos[frozenset(raizes(frase)) - ruido].append(frase)
+        resultado[situacao] = {conjunto: tuple(lista) for conjunto, lista in grupos.items()}
+    return resultado
+
+
 def construir_indice(
     excluir: tuple[str, str] | None = None,
+    variacoes: bool = True,
+    excluir_variacoes: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, float]]:
     """Situações (uma por grupo de canais) com as raízes de título, descrição, passos e frases.
 
     ``excluir=(situacao, frase)`` tira uma frase de exemplo: serve para medir o acerto em
-    frases que o motor nunca viu (avaliação "deixa um de fora").
+    frases que o motor nunca viu (avaliação "deixa um de fora"). ``variacoes=False`` deixa de
+    fora as frases geradas e ``excluir_variacoes`` tira algumas delas (pelo texto).
     """
     from .intencao_frases import FRASES as FRASES_BASE
 
@@ -512,6 +539,10 @@ def construir_indice(
             if excluir is None or (item["situacao"], frase) != excluir
         ]
         item["frases"] = [set(raizes(frase)) - set(_CANAIS) for frase in frases]
+        if variacoes:
+            for conjunto, origem in _raizes_variacoes().get(item["situacao"], {}).items():
+                if conjunto and not excluir_variacoes.issuperset(origem):
+                    item["frases"].append(set(conjunto))
         item["raizes_exemplos"] = set().union(*item["frases"]) if item["frases"] else set()
         item["doc"] = item["raizes"] | item["raizes_exemplos"]
         for raiz in item["raizes"] | item["raizes_exemplos"]:

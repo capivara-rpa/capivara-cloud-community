@@ -64,9 +64,9 @@ const TITULOS = {
   conexoes: ["Conexões", "Conectores prontos e documentação pública."],
   credenciais: ["Credenciais", "Segredos cifrados em repouso com Fernet."],
   api: ["API / Swagger", "Integre por HTTP, webhook ou OpenAPI."],
-  acessos: ["Acessos", "Usuários, papéis, permissões e auditoria."],
+  acessos: ["Acessos", "Usuários, papéis e permissões."],
   jornadas: ["Jornadas", "Contatos esperando o próximo passo: lembretes, sequências e reativação."],
-  marketing: ["Marketing", "Métricas, marca do e-mail, descadastros (LGPD), WhatsApp e IA."],
+  marketing: ["Gestor", "Métricas, marca do e-mail, descadastros (LGPD), WhatsApp e IA."],
   plano: ["Plano", "Seu plano, uso do mês e cobranças."],
 };
 
@@ -188,7 +188,6 @@ async function carregarTudo() {
     estado.modelos = modelos || [];
     estado.agendamentos = agendamentos || [];
 
-    document.getElementById("versao-app").textContent = `v${config.versao}`;
     document.title = `${config.nome} · Automação de APIs`;
 
     renderizarPaleta();
@@ -333,6 +332,9 @@ function resumoNo(conector, config) {
 }
 
 function logoNo(conector) {
+  if (conector.logo && conector.logo_colorido) {
+    return `<img class="logo-img" src="${escapar(conector.logo)}" alt="" loading="lazy">`;
+  }
   if (conector.logo) {
     return `<span class="logo-icone" style="--logo:url(${escapar(conector.logo)})"></span>`;
   }
@@ -554,7 +556,9 @@ function renderizarConectores() {
     catalogo.innerHTML = '<p class="vazio">Catálogo indisponível.</p>';
     return;
   }
-  catalogo.innerHTML = estado.conectores
+  // A Lagoa (orquestrador da Capivara) abre a lista; o resto segue a ordem do catálogo.
+  const ordenados = [...estado.conectores].sort((a, b) => (b.tipo === "lagoa") - (a.tipo === "lagoa"));
+  catalogo.innerHTML = ordenados
     .map((conector) => {
       const credencial = conector.credencial_tipo
         ? `<span class="tag cred">${escapar(conector.credencial_tipo)}</span>`
@@ -1083,27 +1087,57 @@ function renderizarCredenciais() {
   renderizarListaCredenciais();
 }
 
+function resumoDadosCredencial(dados) {
+  const campos = Object.entries(dados || {}).filter(([chave]) => !["access_token", "refresh_token"].includes(chave));
+  if (!campos.length) return "—";
+  return campos
+    .slice(0, 4)
+    .map(([chave, valor]) => {
+      const texto = typeof valor === "object" ? "{…}" : String(valor ?? "");
+      const curto = texto.length > 28 ? `${texto.slice(0, 27)}…` : texto;
+      return `<span class="cred-campo"><b>${escapar(chave)}</b> ${escapar(curto)}</span>`;
+    })
+    .join("") + (campos.length > 4 ? `<span class="cred-campo">+${campos.length - 4}</span>` : "");
+}
+
 function renderizarListaCredenciais() {
   const caixa = document.getElementById("lista-credenciais");
   if (!estado.credenciais.length) {
-    caixa.innerHTML = '<p class="vazio">Nenhuma credencial cadastrada.</p>';
+    caixa.innerHTML = '<p class="vazio">Nenhuma credencial cadastrada. Use “+ Nova credencial”.</p>';
     return;
   }
-  caixa.innerHTML = `<div class="lista-credenciais">${estado.credenciais
-    .map(
-      (credencial) => `
-        <div class="credencial-item">
-          <div>
-            <strong>${escapar(credencial.nome)}</strong>
-            <small>${escapar(credencial.tipo)} · ${escapar(credencial.id)}</small>
-            <code>${escapar(JSON.stringify(credencial.dados))}</code>
-          </div>
-          ${TIPOS_OAUTH.includes(credencial.tipo) && pode("credenciais.gerir") ? `<button type="button" class="acao" data-conectar-cred="${escapar(credencial.nome)}" data-tipo="${escapar(credencial.tipo)}">${credencial.dados?.access_token ? "Reconectar" : "Conectar loja"}</button>` : ""}
-          <button type="button" data-remover-cred="${escapar(credencial.id)}" title="Remover credencial">×</button>
-        </div>
-      `,
-    )
-    .join("")}</div>`;
+  const conectorDoTipo = Object.fromEntries(estado.modelos.map((m) => [m.tipo, m.conector]));
+  const gerir = pode("credenciais.gerir");
+  const linhas = [...estado.credenciais].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  caixa.innerHTML = `<div class="tabela-envolucro"><table class="tabela tabela-credenciais">
+    <thead><tr><th>Nome</th><th>Tipo</th><th>Dados</th><th>ID</th><th></th></tr></thead>
+    <tbody>${linhas
+      .map(
+        (credencial) => `
+        <tr>
+          <td><strong>${escapar(credencial.nome)}</strong></td>
+          <td><span class="tag">${escapar(credencial.tipo)}</span>${conectorDoTipo[credencial.tipo] ? `<small class="cred-conector">${escapar(conectorDoTipo[credencial.tipo])}</small>` : ""}</td>
+          <td><div class="cred-dados">${resumoDadosCredencial(credencial.dados)}</div></td>
+          <td><code class="cred-id">${escapar(credencial.id)}</code></td>
+          <td class="celula-acoes"><div class="acesso-acoes">
+            ${TIPOS_OAUTH.includes(credencial.tipo) && gerir ? `<button type="button" class="acao" data-conectar-cred="${escapar(credencial.nome)}" data-tipo="${escapar(credencial.tipo)}">${credencial.dados?.access_token ? "Reconectar" : "Conectar loja"}</button>` : ""}
+            ${gerir ? `<button type="button" class="acao perigo" data-remover-cred="${escapar(credencial.id)}">Remover</button>` : ""}
+          </div></td>
+        </tr>`,
+      )
+      .join("")}</tbody></table></div>`;
+}
+
+function abrirFormularioCredencial(abrir = true) {
+  const formulario = document.getElementById("form-credencial");
+  formulario.classList.toggle("oculto", !abrir);
+  document.getElementById("btn-nova-credencial").classList.toggle("oculto", abrir || !pode("credenciais.gerir"));
+  if (abrir) {
+    preencherTiposCredencial();
+    document.getElementById("cred-nome").focus();
+  } else {
+    formulario.reset();
+  }
 }
 
 async function carregarCredenciais() {
@@ -1634,16 +1668,32 @@ function aplicarPermissoesUI() {
   });
 
   const formularioCredencial = document.getElementById("form-credencial");
-  if (formularioCredencial) {
-    formularioCredencial.classList.toggle("oculto", !pode("credenciais.gerir"));
+  if (formularioCredencial && !pode("credenciais.gerir")) formularioCredencial.classList.add("oculto");
+  const botaoCredencial = document.getElementById("btn-nova-credencial");
+  if (botaoCredencial) {
+    botaoCredencial.classList.toggle(
+      "oculto",
+      !pode("credenciais.gerir") || !formularioCredencial?.classList.contains("oculto"),
+    );
   }
 
   const nome = estado.eu?.nome || "Visitante";
   const email = estado.eu?.email || "faça login";
   document.getElementById("usuario-nome").textContent = nome;
   document.getElementById("usuario-email").textContent = email;
-  document.getElementById("usuario-avatar").textContent = nome.slice(0, 1).toUpperCase();
-  document.getElementById("btn-sair").classList.toggle("oculto", !estado.eu?.auth);
+  document.getElementById("usuario-avatar").textContent = iniciaisUsuario(nome);
+  // como na Lagoa: logado mostra "Sair" embaixo do nome; sem login, o modo/e-mail
+  const logado = Boolean(estado.eu?.auth);
+  document.getElementById("btn-sair").classList.toggle("oculto", !logado);
+  document.getElementById("btn-sair").title = logado ? `Sair (${email})` : "Sair";
+  document.getElementById("usuario-email").classList.toggle("oculto", logado);
+}
+
+function iniciaisUsuario(nome) {
+  const partes = String(nome || "").trim().split(/\s+/).filter(Boolean);
+  if (!partes.length) return "C";
+  if (partes.length === 1) return partes[0].slice(0, 2).toUpperCase();
+  return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
 }
 
 async function entrar(evento) {
@@ -1703,10 +1753,6 @@ async function carregarAcessos() {
       renderizarPapeis();
       preencherPapeis();
       preencherPermissoes(document.getElementById("permissoes-papel"));
-    }
-    if (pode("auditoria.ver")) {
-      estado.auditoria = await api("/api/auditoria?limite=100");
-      renderizarAuditoria();
     }
   } catch (erro) {
     toast(erro.message, "erro");
@@ -1770,24 +1816,6 @@ function renderizarPapeis() {
           <div class="acesso-acoes">
             <button type="button" data-permissoes-papel="${escapar(papel.id)}">Editar permissões</button>
           </div>
-        </div>
-      `,
-    )
-    .join("")}</div>`;
-}
-
-function renderizarAuditoria() {
-  const alvo = document.getElementById("lista-auditoria");
-  if (!estado.auditoria.length) {
-    alvo.innerHTML = '<p class="vazio">Nenhum acesso registrado ainda.</p>';
-    return;
-  }
-  alvo.innerHTML = `<div class="lista-simples">${estado.auditoria
-    .map(
-      (item) => `
-        <div class="auditoria-linha">
-          <strong>${escapar(item.acao)}</strong>
-          <small>${escapar(item.ator)} · ${escapar(item.alvo || "—")} · ${formatarData(item.criado_em)}</small>
         </div>
       `,
     )
@@ -1919,7 +1947,6 @@ function configurarEventos() {
   document.getElementById("form-usuario").addEventListener("submit", criarUsuario);
   document.getElementById("form-papel").addEventListener("submit", criarPapel);
   document.getElementById("btn-nova-empresa").addEventListener("click", criarEmpresa);
-  document.getElementById("btn-atualizar-auditoria").addEventListener("click", carregarAcessos);
   document.getElementById("btn-fechar-permissoes").addEventListener("click", () => {
     document.getElementById("dialog-permissoes").close();
   });
@@ -2036,8 +2063,7 @@ function configurarEventos() {
         method: "POST",
         body: JSON.stringify({ nome, tipo, dados }),
       });
-      document.getElementById("form-credencial").reset();
-      preencherTiposCredencial();
+      abrirFormularioCredencial(false);
       await carregarCredenciais();
       toast("Credencial salva.");
     } catch (erro) {
@@ -2046,6 +2072,8 @@ function configurarEventos() {
   });
 
   document.getElementById("cred-tipo").addEventListener("change", atualizarModeloCredencial);
+  document.getElementById("btn-nova-credencial").addEventListener("click", () => abrirFormularioCredencial(true));
+  document.getElementById("btn-cancelar-credencial").addEventListener("click", () => abrirFormularioCredencial(false));
   document.getElementById("btn-fechar-dialog").addEventListener("click", () => document.getElementById("dialog-execucao").close());
   document.getElementById("dialog-execucao").addEventListener("click", (evento) => {
     if (evento.target === evento.currentTarget) evento.currentTarget.close();

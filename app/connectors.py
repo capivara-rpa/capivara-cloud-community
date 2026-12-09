@@ -2107,6 +2107,31 @@ CONJUNTOS_ORDEM = [
 ]
 
 CATALOGO.extend(nos_extras.CONECTORES)
+
+# Logos que vencem o que o módulo do conector declarou (vários nasceram com o genérico).
+# Os de marca vêm do Simple Icons (CC0); os demais são desenhos próprios de traço.
+LOGOS_DEDICADOS = {
+    "google_contacts": "contatos",
+    "pipedrive": "crm",
+    "utilidades_br": "utilidades-br",
+    "sap_document_ai": "sap",
+    "sap_business_partner": "sap",
+    "oracle_fornecedores": "oracle",
+    "totvs_fornecedores": "totvs",
+    "pushinpay": "pix",
+    "capivara_datas": "capivara-datas",
+    "capivara_numeros": "capivara-numeros",
+    "capivara_variaveis": "capivara-variaveis",
+    "capivara_texto": "capivara-texto",
+    "capivara_documentos": "capivara-documentos",
+    "capivara_fiscal": "capivara-fiscal",
+    "gatilho_loja": "loja",
+}
+LOGOS_COLORIDOS = {
+    "lagoa": "/static/img/capivara.svg",
+    "gatilho_lagoa": "/static/img/capivara.svg",
+}
+
 CONJUNTOS_ORDEM[CONJUNTOS_ORDEM.index("Lógica") + 1:CONJUNTOS_ORDEM.index("Lógica") + 1] = [
     "Jornadas", "Marketing",
 ]
@@ -2147,6 +2172,12 @@ for _item in CATALOGO:
         _item["campos"].extend(dict(campo) for campo in _CAMPOS_AVANCADOS)
     _item.setdefault("conjunto", CONJUNTOS.get(_item["tipo"], _item.get("categoria", "Ações")))
     _item.setdefault("logo", f"/static/img/logos/{LOGOS.get(_item['tipo'], 'generico')}.svg")
+    if _item["tipo"] in LOGOS_DEDICADOS:
+        _item["logo"] = f"/static/img/logos/{LOGOS_DEDICADOS[_item['tipo']]}.svg"
+    if _item["tipo"] in LOGOS_COLORIDOS:
+        # desenho colorido (a capivara): a tela mostra como imagem, não como máscara de uma cor
+        _item["logo"] = LOGOS_COLORIDOS[_item["tipo"]]
+        _item["logo_colorido"] = True
 
 CATALOGO_POR_TIPO = {item["tipo"]: item for item in CATALOGO}
 

@@ -97,3 +97,19 @@ def test_credencial_e_mascarada(cliente):
 def test_swagger_abre(cliente):
     assert cliente.get("/docs").status_code == 200
     assert cliente.get("/openapi.json").status_code == 200
+
+
+def test_todo_conector_tem_icone_proprio_e_o_arquivo_existe(cliente):
+    from pathlib import Path
+
+    estatico = Path(__file__).resolve().parent.parent / "app"
+    conectores = cliente.get("/api/conectores").json()["conectores"]
+    sem_arquivo = [c["tipo"] for c in conectores if not (estatico / c["logo"].lstrip("/")).exists()]
+    genericos = [c["tipo"] for c in conectores if c["logo"].endswith("/generico.svg")]
+    assert sem_arquivo == []
+    assert genericos == []
+    lagoa = next(c for c in conectores if c["tipo"] == "lagoa")
+    assert lagoa["logo_colorido"] is True and lagoa["logo"].endswith("/capivara.svg")
+    for caminho in (estatico / "static/img/logos").glob("*.svg"):
+        texto = caminho.read_text(encoding="utf-8").lower()
+        assert "<script" not in texto and "href" not in texto, caminho.name
