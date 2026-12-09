@@ -260,8 +260,9 @@ def test_acerto_em_frases_nunca_vistas():
             total += 1
             primeiro += bool(ids) and ids[0] == situacao
             entre_tres += situacao in ids
-    assert primeiro / total >= 0.82, f"top-1 caiu para {primeiro / total:.1%}"
-    assert entre_tres / total >= 0.95, f"top-3 caiu para {entre_tres / total:.1%}"
+    # Era 83,6% / 95,3% só com as frases escritas; as variações levaram a 89,6% / 97,8%.
+    assert primeiro / total >= 0.88, f"top-1 caiu para {primeiro / total:.1%}"
+    assert entre_tres / total >= 0.97, f"top-3 caiu para {entre_tres / total:.1%}"
 
 
 def test_sentido_da_copia_entre_planilha_e_banco():
@@ -271,3 +272,45 @@ def test_sentido_da_copia_entre_planilha_e_banco():
     assert intencao.sugerir("copiar do banco para a planilha")["sugestoes"][0]["situacao"] == (
         "banco-para-planilha"
     )
+
+
+def test_variacoes_somam_mais_de_dez_mil_frases_sem_repetir():
+    from app import modelos_prontos
+    from app.intencao_variacoes import POR_SITUACAO, gerar_frases
+
+    geradas = gerar_frases()
+    assert set(geradas) == {modelo["situacao"] for modelo in modelos_prontos.MODELOS}
+    assert all(len(frases) == POR_SITUACAO for frases in geradas.values())
+    todas = [frase for frases in geradas.values() for frase in frases]
+    assert len(todas) >= 10_000
+    assert len(set(todas)) == len(todas)
+
+
+def test_frases_geradas_voltam_para_o_proprio_modelo():
+    from app.intencao_variacoes import gerar_frases
+
+    total = certos = 0
+    for situacao, frases in gerar_frases().items():
+        for frase in frases[::10]:
+            ids = [s["situacao"] for s in intencao.sugerir(frase)["sugestoes"]]
+            total += 1
+            certos += bool(ids) and ids[0] == situacao
+    assert certos / total >= 0.92, f"só {certos / total:.1%} das frases geradas voltam"
+
+
+def test_acerto_com_um_gatilho_nunca_visto():
+    """Tira do índice todas as frases de um gatilho e pergunta com uma delas."""
+    from app.intencao_variacoes import VARIACOES, gerar_frases
+
+    geradas = gerar_frases()
+    total = primeiro = entre_tres = 0
+    for situacao, (gatilhos, _acoes) in VARIACOES.items():
+        for gatilho in gatilhos[::2]:
+            fora = frozenset(frase for frase in geradas[situacao] if gatilho in frase)
+            indice = intencao.construir_indice(excluir_variacoes=fora)
+            ids = [s["situacao"] for s in intencao.sugerir(min(fora), indice=indice)["sugestoes"]]
+            total += 1
+            primeiro += bool(ids) and ids[0] == situacao
+            entre_tres += situacao in ids
+    assert primeiro / total >= 0.80, f"top-1 caiu para {primeiro / total:.1%}"
+    assert entre_tres / total >= 0.93, f"top-3 caiu para {entre_tres / total:.1%}"

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/drawflow.min.css">
-  <link rel="stylesheet" href="/static/styles.css?v=22">
+  <link rel="stylesheet" href="/static/styles.css?v=25">
 </head>
 <body>
   <div class="app">
@@ -21,7 +21,6 @@
           <strong>Capivara</strong>
           <span>Cloud</span>
         </div>
-        <span class="versao" id="versao-app">v0.1.0</span>
       </div>
 
       <nav class="sidebar-nav">
@@ -38,12 +37,11 @@
         <p class="nav-titulo">Clientes</p>
         <ul>
           <li data-permissao="jornadas.gerir"><button class="nav-link" data-view="jornadas"><span class="nav-icone">⏳</span> Jornadas</button></li>
-          <li data-permissao="metricas.ver"><button class="nav-link" data-view="marketing"><span class="nav-icone">★</span> Marketing</button></li>
+          <li data-permissao="metricas.ver"><button class="nav-link" data-view="marketing"><span class="nav-icone">★</span> Gestor</button></li>
           <li id="nav-plano" class="oculto"><button class="nav-link" data-view="plano"><span class="nav-icone">◎</span> Plano</button></li>
         </ul>
         <p class="nav-titulo">Sistema</p>
         <ul>
-          <li><button class="nav-link" data-view="api"><span class="nav-icone">{ }</span> API / Swagger</button></li>
           <li data-permissao="usuarios.gerir"><button class="nav-link" data-view="acessos"><span class="nav-icone">⚿</span> Acessos</button></li>
         </ul>
       </nav>
@@ -55,11 +53,11 @@
         </button>
         <div class="sidebar-usuario">
           <span class="avatar" id="usuario-avatar">C</span>
-          <div>
+          <div class="usuario-info">
             <strong id="usuario-nome">Capivara</strong>
+            <button id="btn-sair" class="usuario-acao" type="button">Sair</button>
             <small id="usuario-email">cloud local</small>
           </div>
-          <button id="btn-sair" class="botao-sair" type="button" title="Sair">Sair</button>
         </div>
       </div>
     </aside>
@@ -85,7 +83,7 @@
             <form id="form-descreva" class="descreva-caixa" autocomplete="off">
               <input id="descreva-texto" maxlength="500" placeholder="Ex.: avisar o cliente no WhatsApp quando o pedido for enviado" aria-label="Descreva o que você quer automatizar">
               <button class="botao-primario" type="submit">Criar</button>
-              <button class="botao-secundario oculto" id="btn-descreva-ia" type="button" title="Usa a IA configurada em Marketing → IA">✨ Preencher com IA</button>
+              <button class="botao-secundario oculto" id="btn-descreva-ia" type="button" title="Usa a IA configurada em Gestor → IA">✨ Preencher com IA</button>
             </form>
             <div class="descreva-exemplos">
               <span>Experimente:</span>
@@ -557,37 +555,33 @@
       </section>
 
       <section id="view-credenciais" class="view oculto">
-        <div class="grid-credenciais">
-          <div class="card">
-            <div class="card-cabecalho">
-              <div>
-                <h3>Nova credencial</h3>
-                <p class="subtitulo">Os valores são cifrados com Fernet antes de ir para o SQLite.</p>
-              </div>
+        <div class="card">
+          <div class="card-cabecalho">
+            <div>
+              <h3>Credenciais</h3>
+              <p class="subtitulo">Segredos usados pelos fluxos. Ficam cifrados (Fernet) e a tela só mostra os valores mascarados.</p>
             </div>
-            <form id="form-credencial" class="formulario">
+            <button id="btn-nova-credencial" class="botao-primario" type="button">+ Nova credencial</button>
+          </div>
+          <form id="form-credencial" class="formulario form-credencial oculto">
+            <div class="form-credencial-linha">
               <label>Nome
-                <input id="cred-nome" required placeholder="smtp_principal" autocomplete="off">
+                <input id="cred-nome" required placeholder="ex.: smtp_principal" autocomplete="off">
               </label>
               <label>Tipo
                 <select id="cred-tipo"></select>
               </label>
-              <label>Dados (JSON)
-                <textarea id="cred-dados" rows="11" required spellcheck="false"></textarea>
-              </label>
-              <p class="ajuda" id="cred-ajuda"></p>
-              <button class="botao-primario" type="submit">Salvar credencial</button>
-            </form>
-          </div>
-          <div class="card">
-            <div class="card-cabecalho">
-              <div>
-                <h3>Credenciais</h3>
-                <p class="subtitulo">A API só devolve os valores mascarados.</p>
-              </div>
             </div>
-            <div id="lista-credenciais"></div>
-          </div>
+            <label>Dados (JSON)
+              <textarea id="cred-dados" rows="8" required spellcheck="false"></textarea>
+            </label>
+            <p class="ajuda" id="cred-ajuda"></p>
+            <div class="form-credencial-acoes">
+              <button class="botao-secundario" type="button" id="btn-cancelar-credencial">Cancelar</button>
+              <button class="botao-primario" type="submit">Salvar credencial</button>
+            </div>
+          </form>
+          <div id="lista-credenciais"></div>
         </div>
       </section>
 
@@ -618,7 +612,7 @@
           <div>
             <span class="eyebrow">GOVERNANÇA</span>
             <h2>Usuários, papéis e permissões.</h2>
-            <p>Mesmo modelo da Lagoa: papéis com permissões específicas, sessões de 12 horas e auditoria de acesso.</p>
+            <p>Mesmo modelo da Lagoa: papéis com permissões específicas e sessões de 12 horas.</p>
           </div>
         </div>
 
@@ -662,18 +656,9 @@
           </div>
         </div>
 
-        <div class="grid-duas">
-          <div class="card">
-            <div class="card-cabecalho"><h3>Papéis</h3></div>
-            <div id="lista-papeis"></div>
-          </div>
-          <div class="card">
-            <div class="card-cabecalho">
-              <h3>Auditoria recente</h3>
-              <button id="btn-atualizar-auditoria" class="botao-secundario" type="button">Atualizar</button>
-            </div>
-            <div id="lista-auditoria"></div>
-          </div>
+        <div class="card">
+          <div class="card-cabecalho"><h3>Papéis</h3></div>
+          <div id="lista-papeis"></div>
         </div>
       </section>
 
@@ -779,6 +764,6 @@
   <div id="toast" class="toast oculto" role="status"></div>
 
   <script src="/static/vendor/drawflow.min.js"></script>
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=21"></script>
 </body>
 </html>
