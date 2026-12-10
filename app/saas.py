@@ -28,7 +28,7 @@ logger = logging.getLogger("capivara.saas")
 
 PLANOS_PADRAO = [
     # id, nome, preço/mês, execuções/mês, fluxos, usuários, ordem
-    ("gratis", "Grátis", 0.0, 300, 3, 2, 1),
+    ("gratis", "Grátis", 0.0, 300, 3, 1, 1),
     ("essencial", "Essencial", 97.0, 5000, 20, 5, 2),
     ("profissional", "Profissional", 297.0, 30000, 100, 15, 3),
     ("empresa", "Empresa", 897.0, None, None, None, 4),
@@ -191,6 +191,124 @@ def verificar_limite_fluxos(empresa_id: str | None) -> None:
 def verificar_limite_usuarios(empresa_id: str | None) -> None:
     if ativo() and empresa_id:
         _bloqueio(empresa_id, "usuarios", "Limite de usuários atingido")
+
+
+# --------------------------------------------------------------------------- recursos por plano
+# Regra (comercial/08): o Grátis vê e simula tudo, mas só ativa o essencial. O nível
+# de cada plano é a coluna ``ordem`` (Grátis 1 · Essencial 2 · Profissional 3 · Empresa 4).
+
+NIVEL_ESSENCIAL = 2
+NIVEL_PROFISSIONAL = 3
+
+# ~20 modelos genéricos (e-mail, planilha, equipe) liberados no Grátis; os demais são os
+# pacotes por setor, a partir do Essencial.
+MODELOS_ESSENCIAIS = frozenset(
+    {
+        "novo-cliente-email",
+        "nova-compra-email",
+        "pedido-enviado-email",
+        "orcamento-sem-resposta-email",
+        "conta-a-vencer-email",
+        "inadimplencia-email",
+        "pagamento-confirmado-email",
+        "cobranca-vence-hoje-email",
+        "chamado-aberto-email",
+        "chamado-resolvido-nps-email",
+        "lembrete-horario-email",
+        "agendamento-confirmado-email",
+        "boas-vindas-lead-email",
+        "informativo-mensal-email",
+        "lembrete-evento-email",
+        "documento-vencendo-email",
+        "planilha-para-banco",
+        "banco-para-planilha",
+        "novo-lead-equipe-slack",
+        "erro-sistema-slack",
+    }
+)
+
+# Conectores pagos: por categoria do catálogo e por tipo de nó (nível mínimo).
+CATEGORIAS_PAGAS = {
+    "Lojas": NIVEL_ESSENCIAL,
+    "SAP": NIVEL_ESSENCIAL,
+    "Oracle": NIVEL_ESSENCIAL,
+    "TOTVS": NIVEL_ESSENCIAL,
+    "CRM": NIVEL_ESSENCIAL,
+    "Pagamentos": NIVEL_ESSENCIAL,
+    "Jornadas": NIVEL_PROFISSIONAL,
+    "Marketing": NIVEL_PROFISSIONAL,
+}
+TIPOS_PAGOS = {"whatsapp": NIVEL_ESSENCIAL}
+_NOME_NIVEL = {NIVEL_ESSENCIAL: "Essencial", NIVEL_PROFISSIONAL: "Profissional"}
+
+
+def nivel_minimo_do_tipo(tipo: str) -> int:
+    from .connectors import CATALOGO_POR_TIPO
+
+    item = CATALOGO_POR_TIPO.get(tipo) or {}
+    return max(TIPOS_PAGOS.get(tipo, 1), CATEGORIAS_PAGAS.get(str(item.get("categoria")), 1))
+
+
+def plano_minimo_do_modelo(id_modelo: str) -> str | None:
+    """Nome do plano exigido pelo modelo (``None`` = liberado no Grátis)."""
+    return None if id_modelo in MODELOS_ESSENCIAIS else _NOME_NIVEL[NIVEL_ESSENCIAL]
+
+
+def _nivel_da_empresa(empresa_id: str) -> tuple[int, str]:
+    plano = obter_assinatura(empresa_id)["plano"]
+    return int(plano.get("ordem") or 1), str(plano.get("nome") or "")
+
+
+def _tipos_do_grafo(grafo: dict[str, Any] | None) -> set[str]:
+    try:
+        nos = (grafo or {})["drawflow"]["Home"]["data"]
+    except (KeyError, TypeError):
+        return set()
+    tipos = set()
+    for bruto in (nos or {}).values():
+        if isinstance(bruto, dict):
+            tipo = (bruto.get("data") or {}).get("tipo") or bruto.get("name")
+            if tipo:
+                tipos.add(str(tipo))
+    return tipos
+
+
+def verificar_grafo(empresa_id: str | None, grafo: dict[str, Any] | None) -> None:
+    """Barra salvar um fluxo com conector que o plano da empresa não libera."""
+    if not (ativo() and empresa_id and grafo):
+        return
+    nivel, nome = _nivel_da_empresa(empresa_id)
+    from .connectors import CATALOGO_POR_TIPO
+
+    for tipo in sorted(_tipos_do_grafo(grafo)):
+        minimo = nivel_minimo_do_tipo(tipo)
+        if minimo > nivel:
+            rotulo = (CATALOGO_POR_TIPO.get(tipo) or {}).get("nome") or tipo
+            raise LimitePlano(
+                f"O conector {rotulo} está disponível a partir do plano {_NOME_NIVEL[minimo]} "
+                f"(seu plano: {nome}). Você pode montar e simular, mas para salvar faça upgrade."
+            )
+
+
+def modelos_liberados(empresa_id: str | None) -> frozenset[str] | None:
+    """Modelos que a empresa pode usar (``None`` = todos)."""
+    if not (ativo() and empresa_id):
+        return None
+    nivel, _ = _nivel_da_empresa(empresa_id)
+    return None if nivel >= NIVEL_ESSENCIAL else MODELOS_ESSENCIAIS
+
+
+def verificar_modelo(empresa_id: str | None, id_modelo: str) -> None:
+    """Grátis usa só os modelos essenciais; os pacotes por setor são do Essencial."""
+    if not (ativo() and empresa_id):
+        return
+    nivel, nome = _nivel_da_empresa(empresa_id)
+    if nivel < NIVEL_ESSENCIAL and id_modelo not in MODELOS_ESSENCIAIS:
+        raise LimitePlano(
+            f"Este modelo faz parte dos pacotes por setor, disponíveis a partir do plano "
+            f"Essencial (seu plano: {nome}). No Grátis você usa os {len(MODELOS_ESSENCIAIS)} "
+            "modelos essenciais."
+        )
 
 
 # --------------------------------------------------------------------------- cobrança

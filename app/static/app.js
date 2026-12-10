@@ -2350,6 +2350,7 @@ function renderizarModelos() {
               <h3>${escapar(modelo.titulo)}</h3>
               <span class="tag">${escapar(modelo.canal_nome)}</span>
               <span class="tag">${escapar(modelo.gatilho)}</span>
+              ${modelo.bloqueado ? `<span class="tag plano-pago" title="Pacote por setor: disponível a partir do plano ${escapar(modelo.plano_minimo)}">🔒 ${escapar(modelo.plano_minimo)}</span>` : ""}
             </div>
           </div>
           <p>${escapar(modelo.descricao)}</p>
