@@ -3563,3 +3563,7 @@ input[type="radio"] {
   .sidebar-topo { margin: -24px -16px 0; padding: 24px 0; }
   .sidebar-rodape { padding: 16px 8px; }
 }
+
+/* Modelo de pacote por setor no plano Grátis (SaaS): aparece com cadeado */
+.tag.plano-pago { background: rgba(224, 164, 0, 0.14); color: #8a6200; border-color: transparent; }
+[data-tema="escuro"] .tag.plano-pago { color: #ffd84d; }

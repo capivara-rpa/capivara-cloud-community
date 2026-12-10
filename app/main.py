@@ -495,6 +495,7 @@ def criar_workflow(
     empresa = empresa_do_usuario(usuario)
     try:
         saas.verificar_limite_fluxos(empresa)
+        saas.verificar_grafo(empresa, grafo)
     except saas.LimitePlano as exc:
         raise HTTPException(status_code=402, detail=str(exc)) from exc
     return db.criar_workflow(
@@ -525,6 +526,10 @@ def atualizar_workflow(
     usuario: dict[str, Any] = Depends(acesso.exigir("workflows.gerir")),
 ) -> dict[str, Any]:
     workflow_do_usuario(id_workflow, usuario)
+    try:
+        saas.verificar_grafo(empresa_do_usuario(usuario), entrada.grafo)
+    except saas.LimitePlano as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
     workflow = db.atualizar_workflow(
         id_workflow,
         nome=entrada.nome,
@@ -947,10 +952,21 @@ def reiniciar_gatilho(id_workflow: str) -> dict[str, Any]:
     "/api/modelos",
     tags=["Modelos"],
     summary="Lista os modelos",
-    dependencies=[Depends(acesso.exigir("workflows.ver"))],
 )
-def listar_modelos() -> list[dict[str, Any]]:
-    return modelos_prontos.MODELOS
+def listar_modelos(
+    usuario: dict[str, Any] = Depends(acesso.exigir("workflows.ver")),
+) -> list[dict[str, Any]]:
+    # ``plano_minimo``: pacotes por setor ficam a partir do Essencial; ``bloqueado`` diz se o
+    # plano da empresa (modo SaaS) ainda não libera o modelo — ele aparece, com cadeado.
+    liberados = saas.modelos_liberados(empresa_do_usuario(usuario))
+    return [
+        {
+            **modelo,
+            "plano_minimo": saas.plano_minimo_do_modelo(modelo["id"]),
+            "bloqueado": liberados is not None and modelo["id"] not in liberados,
+        }
+        for modelo in modelos_prontos.MODELOS
+    ]
 
 
 @app.post(
@@ -1012,6 +1028,7 @@ def usar_modelo(
     empresa = empresa_do_usuario(usuario)
     try:
         saas.verificar_limite_fluxos(empresa)
+        saas.verificar_modelo(empresa, id_modelo)
     except saas.LimitePlano as exc:
         raise HTTPException(status_code=402, detail=str(exc)) from exc
     try:
