@@ -55,6 +55,12 @@ credenciais cifradas e execução observável.
 - **Swagger** em `/docs`, ReDoc em `/redoc` e OpenAPI em `/openapi.json`.
 - Bloqueio de SSRF para URLs locais/privadas (liberável em desenvolvimento).
 - Tema claro/escuro e identidade visual Capivara.
+- **Minhas bases**: o cliente sem banco de dados cria e edita as próprias tabelas na tela
+  (fornecedores, clientes...), com validação de CNPJ/telefone/data, histórico para desfazer e
+  cópia diária. Cada tabela já serve de fonte para os fluxos. Apagar exige a permissão
+  `bases.apagar`: no primeiro início é criado o usuário **Administrador DBA**
+  (`dba@capivara.local`), com senha sorteada em `data/dba_inicial.txt`.
+  Na community: até 3 tabelas de 1.000 registros cada, sem importar nem baixar planilhas.
 - Login com **RBAC** (usuários, papéis, permissões e sessão), igual ao modelo
   da Lagoa; senha com PBKDF2, cookie `HttpOnly` e auditoria de acessos.
 

@@ -259,6 +259,10 @@ def _nivel_da_empresa(empresa_id: str) -> tuple[int, str]:
     return int(plano.get("ordem") or 1), str(plano.get("nome") or "")
 
 
+def nivel_da_empresa(empresa_id: str) -> int:
+    return _nivel_da_empresa(empresa_id)[0]
+
+
 def _tipos_do_grafo(grafo: dict[str, Any] | None) -> set[str]:
     try:
         nos = (grafo or {})["drawflow"]["Home"]["data"]

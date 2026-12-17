@@ -8,6 +8,10 @@ from .config import AUTH_ATIVO, COOKIE_SESSAO
 from .security import hash_token
 
 PAPEL_ADMIN = "admin"
+PAPEL_DBA = "dba"
+NOME_DBA = "Administrador DBA"
+EMAIL_DBA = "dba@capivara.local"
+PERMISSOES_DBA = ("painel.ver", "bases.ver", "bases.gerir", "bases.apagar")
 
 PERMISSOES: dict[str, str] = {
     "painel.ver": "Ver painel e resumo",
@@ -19,6 +23,9 @@ PERMISSOES: dict[str, str] = {
     "agendamentos.gerir": "Criar, pausar e excluir agendamentos",
     "credenciais.ver": "Ver credenciais mascaradas",
     "credenciais.gerir": "Criar e remover credenciais",
+    "bases.ver": "Ver as tabelas de Minhas bases",
+    "bases.gerir": "Criar, editar e importar tabelas em Minhas bases",
+    "bases.apagar": "Apagar linhas, colunas e tabelas em Minhas bases",
     "usuarios.gerir": "Gerir usuários, papéis e empresas",
     "auditoria.ver": "Ver auditoria de acessos",
     "webhooks.disparar": "Disparar fluxos por webhook",

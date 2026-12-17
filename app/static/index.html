@@ -11,6 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/drawflow.min.css">
   <link rel="stylesheet" href="/static/styles.css?v=26">
+  <link rel="stylesheet" href="/static/bases.css?v=2">
 </head>
 <body>
   <div class="app">
@@ -29,6 +30,7 @@
           <li><button class="nav-link ativo" data-view="dashboard"><span class="nav-icone">◈</span> Visão geral</button></li>
           <li><button class="nav-link" data-view="fluxos"><span class="nav-icone">⚡</span> Fluxos</button></li>
           <li><button class="nav-link" data-view="modelos"><span class="nav-icone">❖</span> Modelos</button></li>
+          <li><button class="nav-link" data-view="bases"><span class="nav-icone">▦</span> Minhas bases</button></li>
           <li><button class="nav-link" data-view="execucoes"><span class="nav-icone">▤</span> Execuções</button></li>
           <li><button class="nav-link" data-view="agendamentos"><span class="nav-icone">◷</span> Agendamentos</button></li>
           <li><button class="nav-link" data-view="conexoes"><span class="nav-icone">◌</span> Conexões</button></li>
@@ -211,6 +213,10 @@
           <button type="button" class="botao-secundario" id="btn-banco-exemplo">Criar banco de exemplo</button>
         </div>
         <div id="grade-modelos" class="grade-modelos"></div>
+      </section>
+
+      <section id="view-bases" class="view oculto">
+        <div id="bases-raiz"></div>
       </section>
 
       <section id="view-execucoes" class="view oculto">
@@ -761,9 +767,12 @@
     </form>
   </dialog>
 
+  <dialog id="dialog-base" class="modal"></dialog>
+
   <div id="toast" class="toast oculto" role="status"></div>
 
   <script src="/static/vendor/drawflow.min.js"></script>
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=24"></script>
+  <script src="/static/bases.js?v=2"></script>
 </body>
 </html>

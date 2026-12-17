@@ -75,6 +75,7 @@ app = FastAPI(
         {"name": "Congelamentos", "description": "Janelas que pausam disparos automáticos."},
         {"name": "Gatilhos", "description": "Gatilhos que vigiam banco de dados e planilhas."},
         {"name": "Modelos", "description": "Modelos de fluxo (templates)."},
+        {"name": "Minhas bases", "description": "Tabelas do cliente, prontas para os fluxos."},
         {"name": "Acessos", "description": "Login, usuários, papéis e auditoria."},
     ],
 )
@@ -92,6 +93,10 @@ app.mount("/static", StaticFiles(directory=PASTA_ESTATICOS), name="static")
 from .rotas_extras import rotas as _rotas_extras  # noqa: E402
 
 app.include_router(_rotas_extras)
+
+from .rotas_bases import rotas as _rotas_bases  # noqa: E402
+
+app.include_router(_rotas_bases)
 
 DEP_USUARIOS = Depends(acesso.exigir("usuarios.gerir"))
 DEP_AUDITORIA = Depends(acesso.exigir("auditoria.ver"))
@@ -641,6 +646,10 @@ def criar_credencial(
     entrada: CredencialEntrada,
     usuario: dict[str, Any] = Depends(acesso.exigir("credenciais.gerir")),
 ) -> dict[str, Any]:
+    if bancos.arquivo_interno(entrada.dados.get("arquivo")):
+        raise HTTPException(
+            status_code=400, detail="Este arquivo é interno do Cloud e não pode virar conexão."
+        )
     try:
         return db.criar_credencial(
             entrada.nome, entrada.tipo, entrada.dados, empresa_id=empresa_do_usuario(usuario)

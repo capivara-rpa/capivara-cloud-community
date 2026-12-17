@@ -19,7 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .config import PASTA_DADOS
+from .config import BANCO, PASTA_DADOS
 from .template import validar_host
 
 DIALETOS = ("postgresql", "mysql", "sqlserver", "sqlite")
@@ -64,9 +64,49 @@ def _arquivo_sqlite(caminho: str) -> Path:
     destino = (base / relativo).resolve()
     if base not in destino.parents:
         raise ValueError("O arquivo SQLite precisa ficar dentro da pasta de dados do Cloud.")
+    if destino == BANCO.resolve():
+        raise ValueError("Este arquivo é interno do Cloud e não pode ser aberto por um fluxo.")
     if not destino.exists():
         raise ValueError(f"Arquivo SQLite não encontrado: {relativo}")
     return destino
+
+
+def arquivo_interno(caminho: Any) -> bool:
+    """Banco do próprio Cloud ou de "Minhas bases" (que registra a conexão sozinha)."""
+    if not caminho:
+        return False
+    destino = (PASTA_DADOS / str(caminho)).resolve()
+    return destino == BANCO.resolve() or _e_base(destino)
+
+
+def _e_base(arquivo: Path) -> bool:
+    return (PASTA_DADOS / "bases").resolve() in arquivo.parents
+
+
+def _autorizar_sqlite(acao: int, alvo: str | None, *_: Any) -> int:
+    """Um fluxo só mexe no arquivo da própria conexão: ``ATTACH`` abriria o de outra empresa
+    (ou o banco do Cloud)."""
+    if acao in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+# Em "Minhas bases" um fluxo lê, inclui e altera. Apagar é de quem tem a permissão
+# ``bases.apagar``, pela tela; criar ou mudar tabela também é só por lá.
+_FORA_DO_FLUXO = {
+    getattr(sqlite3, f"SQLITE_{nome}")
+    for nome in (
+        "DELETE", "DROP_TABLE", "DROP_TRIGGER", "DROP_INDEX", "DROP_VIEW", "ALTER_TABLE",
+        "CREATE_TABLE", "CREATE_TRIGGER", "CREATE_INDEX", "CREATE_VIEW",
+    )
+}  # fmt: skip
+
+
+def _autorizar_base(acao: int, alvo: str | None, *_: Any) -> int:
+    escrita = acao in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE)
+    if acao in _FORA_DO_FLUXO or (escrita and str(alvo or "").startswith("_capivara_")):
+        return sqlite3.SQLITE_DENY
+    return _autorizar_sqlite(acao, alvo)
 
 
 def _driver_ausente(pacote: str) -> ValueError:
@@ -80,7 +120,9 @@ def conectar(cred: dict[str, Any]) -> Iterator[tuple[Any, str]]:
     """Abre a conexão e devolve ``(conexao, dialeto)``; fecha ao sair."""
     dialeto = dialeto_da_credencial(cred)
     if dialeto == "sqlite":
-        conexao: Any = sqlite3.connect(_arquivo_sqlite(cred.get("arquivo")), timeout=10)
+        arquivo = _arquivo_sqlite(cred.get("arquivo"))
+        conexao: Any = sqlite3.connect(arquivo, timeout=10)
+        conexao.set_authorizer(_autorizar_base if _e_base(arquivo) else _autorizar_sqlite)
     else:
         host = str(cred.get("host") or "").strip()
         validar_host(host)
@@ -231,7 +273,8 @@ def listar_tabelas(cred: dict[str, Any]) -> list[str]:
                 conexao,
                 dialeto,
                 "SELECT name AS nome FROM sqlite_master "
-                "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' "
+                "AND name NOT LIKE '\\_capivara\\_%' ESCAPE '\\' ORDER BY name",
             )
         elif dialeto == "mysql":
             linhas = executar_sql(
@@ -344,6 +387,13 @@ def executar_banco(config: dict[str, Any], cred: dict[str, Any]) -> dict[str, An
                 parametros = _parametros(config)
                 cursor.execute(adaptar_sql(sql, dialeto, bool(parametros)), parametros)
                 afetadas = cursor.rowcount
+            except sqlite3.DatabaseError as exc:
+                if "authoriz" in str(exc):
+                    raise ValueError(
+                        "Este comando não é permitido aqui. Em Minhas bases, um fluxo pode ler, "
+                        "incluir e alterar; apagar só pela tela, com permissão."
+                    ) from exc
+                raise
             finally:
                 cursor.close()
         return {"linhas_afetadas": afetadas}

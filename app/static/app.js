@@ -44,6 +44,7 @@ const PERMISSAO_POR_VIEW = {
   dashboard: "painel.ver",
   fluxos: "workflows.ver",
   modelos: "workflows.ver",
+  bases: "bases.ver",
   execucoes: "execucoes.ver",
   agendamentos: "agendamentos.ver",
   conexoes: null,
@@ -59,6 +60,7 @@ const TITULOS = {
   dashboard: ["Visão geral", "Descreva o que precisa, use um modelo e acompanhe as execuções."],
   fluxos: ["Fluxos", "Monte o fluxo no canvas e configure cada bloco."],
   modelos: ["Modelos", "Fluxos prontos para vendas, financeiro, atendimento, saúde, educação, imóveis, logística, RH e eventos."],
+  bases: ["Minhas bases", "Crie suas tabelas e use como fonte de dados nos fluxos."],
   execucoes: ["Execuções", "Histórico completo com trace por passo."],
   agendamentos: ["Agendamentos", "Disparos automáticos por intervalo, horário ou cron."],
   conexoes: ["Conexões", "Conectores prontos e documentação pública."],
@@ -157,6 +159,7 @@ function trocarView(view, atualizarHash = true) {
   }
   if (view === "execucoes") carregarExecucoes();
   if (view === "modelos") carregarModelos();
+  if (view === "bases") Bases.abrirView();
   if (view === "agendamentos") carregarAgendamentos();
   if (view === "conexoes") renderizarConectores();
   if (view === "credenciais") renderizarCredenciais();

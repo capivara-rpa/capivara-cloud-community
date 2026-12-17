@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -8,8 +9,16 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .acesso import PAPEL_ADMIN, PERMISSOES, PERMISSOES_PADRAO
-from .config import ADMIN_EMAIL, ADMIN_SENHA, BANCO, SESSAO_HORAS
+from .acesso import (
+    EMAIL_DBA,
+    NOME_DBA,
+    PAPEL_ADMIN,
+    PAPEL_DBA,
+    PERMISSOES,
+    PERMISSOES_DBA,
+    PERMISSOES_PADRAO,
+)
+from .config import ADMIN_EMAIL, ADMIN_SENHA, BANCO, PASTA_DADOS, SESSAO_HORAS
 from .security import (
     cifrar,
     conferir_senha,
@@ -1376,6 +1385,43 @@ def garantir_acessos_padrao() -> None:
             "INSERT OR IGNORE INTO usuario_papeis (usuario_id, papel_id) VALUES (?, ?)",
             (admin_id, PAPEL_ADMIN),
         )
+    _garantir_dba()
+
+
+def _garantir_dba() -> None:
+    """Papel e usuário "Administrador DBA": quem pode apagar dados em Minhas bases.
+
+    Só na primeira vez, para não desfazer o que o administrador mudar depois. A senha é
+    sorteada e fica em ``dba_inicial.txt`` (só o dono do arquivo lê), como na Lagoa.
+    """
+    from . import saas
+
+    with conectar() as conn:
+        criado = conn.execute(
+            "INSERT OR IGNORE INTO papeis (id, nome, descricao, criado_em) VALUES (?, ?, ?, ?)",
+            (PAPEL_DBA, NOME_DBA, "Cuida das tabelas de Minhas bases e pode apagar", agora()),
+        ).rowcount
+        if not criado:
+            return
+        conn.executemany(
+            "INSERT OR IGNORE INTO papel_permissoes (papel_id, permissao) VALUES (?, ?)",
+            [(PAPEL_DBA, permissao) for permissao in PERMISSOES_DBA],
+        )
+        existe = conn.execute(
+            "SELECT 1 FROM usuarios WHERE email = ? COLLATE NOCASE", (EMAIL_DBA,)
+        ).fetchone()
+    # No SaaS, usuário sem empresa é o operador da plataforma: ali só o papel é criado.
+    if existe or saas.ativo():
+        return
+    senha = gerar_token()[:20]
+    arquivo = PASTA_DADOS / "dba_inicial.txt"
+    descritor = os.open(arquivo, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descritor, "w", encoding="utf-8") as saida:
+        saida.write(
+            f"Usuário: {EMAIL_DBA}\nSenha: {senha}\n\n"
+            "Troque a senha em Acessos e apague este arquivo.\n"
+        )
+    criar_usuario(NOME_DBA, EMAIL_DBA, senha, papeis=[PAPEL_DBA])
 
 
 def _permissoes_do_usuario(conn: sqlite3.Connection, usuario_id: str) -> list[str]:
